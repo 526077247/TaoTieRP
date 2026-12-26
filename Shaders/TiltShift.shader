@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Tilt Shift" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/TiltShift.hlsl"
-            #pragma vertex TiltShiftPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment TiltShiftFragment
             ENDHLSL
         }

@@ -11,23 +11,9 @@ float2 _VignetteCenter;
 float _VignetteRoundness;
 float4 _VignetteColor;
 
-struct VignetteVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
+#include "PostFXVertex.hlsl"
 
-VignetteVaryings VignettePassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    VignetteVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
-
-float4 VignetteFragment(VignetteVaryings input) : SV_Target
+float4 VignetteFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
     float4 source = SAMPLE_TEXTURE2D(_VignetteSource, sampler_linear_clamp, uv);

@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Experimental.Rendering.RenderGraphModule;
 using UnityEngine.Rendering;
@@ -20,11 +19,7 @@ namespace TaoTie.RenderPipelines
             outlineNormalSensitivityID = Shader.PropertyToID("_OutlineNormalSensitivity"),
             outlineWidthID = Shader.PropertyToID("_OutlineWidth");
 
-        static Material outlineMaterial;
-
         [HideInInspector] public Shader outlineShader;
-        static Shader cachedShader;
-        static bool disposedRegistered;
 
         [System.Serializable]
         public struct OutlineSettings
@@ -40,8 +35,6 @@ namespace TaoTie.RenderPipelines
         public override string DisplayName => "Outline";
 
         public override string ShaderName => "Hidden/TaoTie RP/Outline";
-
-        public override IReadOnlyList<string> RequiredPassNames => System.Array.Empty<string>();
 
         public override void EnsureShaderReference()
         {
@@ -74,7 +67,8 @@ namespace TaoTie.RenderPipelines
                 camera.cameraType == CameraType.Preview)
                 return source;
 
-            EnsureMaterial();
+            var material = GetMaterial(outlineShader);
+            if (!material || material.passCount < 2) return source;
 
             using RenderGraphBuilder builder = renderGraph.AddRenderPass(
                 sampler.name, out OutlineRenderPass pass, sampler);
@@ -93,10 +87,7 @@ namespace TaoTie.RenderPipelines
 
             pass.colorAttachment = builder.WriteTexture(colorSource);
 
-            GraphicsFormat colorFormat = stack.UseHDR &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
+            GraphicsFormat colorFormat = ColorFormatFor(stack.UseHDR);
 
             var desc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y)
             {
@@ -106,6 +97,7 @@ namespace TaoTie.RenderPipelines
             };
             pass.tempResult = builder.WriteTexture(renderGraph.CreateTexture(desc));
 
+            pass.material = material;
             pass.camera = camera;
             pass.bufferSize = stack.BufferSize;
             pass.outlineColor = settings.color;
@@ -121,49 +113,6 @@ namespace TaoTie.RenderPipelines
             return pass.colorAttachment;
         }
 
-        void EnsureMaterial()
-        {
-            Shader shader = outlineShader;
-            if (shader == null)
-            {
-                if (cachedShader == null)
-                    cachedShader = Shader.Find(ShaderName);
-                shader = cachedShader;
-            }
-            else
-            {
-                cachedShader = shader;
-            }
-            if (shader == null)
-            {
-                outlineMaterial = null;
-                return;
-            }
-            if (outlineMaterial == null || outlineMaterial.shader != shader)
-            {
-                if (outlineMaterial != null)
-                    CoreUtils.Destroy(outlineMaterial);
-                outlineMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            }
-            if (!disposedRegistered)
-            {
-                disposedRegistered = true;
-                RegisterDispose(Dispose);
-            }
-        }
-
-        protected override void DisposeInternal() => Dispose();
-
-        static void Dispose()
-        {
-            if (outlineMaterial != null)
-            {
-                CoreUtils.Destroy(outlineMaterial);
-                outlineMaterial = null;
-            }
-            disposedRegistered = false;
-        }
-
         class OutlineRenderPass
         {
             public TextureHandle colorSource;
@@ -171,6 +120,7 @@ namespace TaoTie.RenderPipelines
             public TextureHandle gBufferNormalMS;
             public TextureHandle tempResult;
             public TextureHandle colorAttachment;
+            public Material material;
             public Camera camera;
             public Vector2Int bufferSize;
             public Color outlineColor;
@@ -181,14 +131,14 @@ namespace TaoTie.RenderPipelines
 
             public void Render(RenderGraphContext context)
             {
-                if (outlineMaterial == null || outlineMaterial.passCount < 2) return;
+                if (material == null || material.passCount < 2) return;
 
                 CommandBuffer cmd = context.cmd;
 
                 if (useGBufferNormals)
-                    outlineMaterial.EnableKeyword("_OUTLINE_USE_GBUFFER_NORMALS");
+                    material.EnableKeyword("_OUTLINE_USE_GBUFFER_NORMALS");
                 else
-                    outlineMaterial.DisableKeyword("_OUTLINE_USE_GBUFFER_NORMALS");
+                    material.DisableKeyword("_OUTLINE_USE_GBUFFER_NORMALS");
 
                 cmd.SetGlobalTexture(outlineSourceID, colorSource);
                 cmd.SetGlobalTexture(cameraDepthTextureID, depthTexture);
@@ -206,14 +156,14 @@ namespace TaoTie.RenderPipelines
                     RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
                 cmd.SetViewport(new Rect(0, 0, bufferSize.x, bufferSize.y));
                 cmd.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
-                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, outlineMaterial, 0, 0);
+                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 0);
 
                 // Pass 1: composite back to color attachment
                 cmd.SetGlobalTexture(outlineSourceID, tempResult);
                 cmd.SetRenderTarget(
                     colorAttachment,
                     RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
-                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, outlineMaterial, 0, 1);
+                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 1);
                 cmd.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
 
                 context.renderContext.ExecuteCommandBuffer(cmd);

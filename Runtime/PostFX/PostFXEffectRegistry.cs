@@ -12,7 +12,7 @@ namespace TaoTie.RenderPipelines
     public static class PostFXEffectRegistry
     {
         static List<Type> effectTypes;
-        static Dictionary<Type, string> displayNames;
+        static readonly Dictionary<Type, string> displayNames = new();
 
         /// <summary>获取所有可用的 PostFXEffect 子类类型（非抽象）</summary>
         public static IReadOnlyList<Type> GetEffectTypes()
@@ -31,13 +31,11 @@ namespace TaoTie.RenderPipelines
         /// <summary>获取类型的显示名称</summary>
         public static string GetDisplayName(Type type)
         {
-            if (displayNames != null && displayNames.TryGetValue(type, out string name))
+            if (displayNames.TryGetValue(type, out string name))
                 return name;
 
             var instance = Activator.CreateInstance(type) as PostFXEffect;
-            string displayName = instance?.DisplayName ?? type.Name;
-            instance = null;
-            return displayName;
+            return displayNames[type] = instance?.DisplayName ?? type.Name;
         }
 
         static IEnumerable<Type> GetTypesSafely(Assembly assembly)

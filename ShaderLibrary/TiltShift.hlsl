@@ -12,26 +12,12 @@ float _TiltShiftSmoothness;
 float _TiltShiftBlurStrength;
 float _TiltShiftBlurDirection; // 0=horizontal, 1=vertical, 2=radial
 
-struct TiltShiftVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-TiltShiftVaryings TiltShiftPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    TiltShiftVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Gaussian weights for 8-tap blur
 static const float gaussianWeights[4] = { 0.4026, 0.2442, 0.0545, 0.0044 };
 
-float4 TiltShiftFragment(TiltShiftVaryings input) : SV_Target
+float4 TiltShiftFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
     float4 source = SAMPLE_TEXTURE2D(_TiltShiftSource, sampler_linear_clamp, uv);

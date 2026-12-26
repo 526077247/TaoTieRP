@@ -12,23 +12,9 @@ float _LDIntensity;    // [-1, 1]: positive = barrel, negative = pincushion
 float2 _LDCenter;       // distortion center in [0, 1]
 float _LDScale;         // zoom to hide screen borders [0, 1+]
 
-struct LDVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
+#include "PostFXVertex.hlsl"
 
-LDVaryings LDPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    LDVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
-
-float4 LDFragment(LDVaryings input) : SV_Target
+float4 LDFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

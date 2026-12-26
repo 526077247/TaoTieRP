@@ -16,21 +16,7 @@ int _MBSampleCount;         // number of samples along motion vector
 float4x4 _MBInverseVP;     // current frame inverse view-projection
 float4x4 _MBPreviousVP;    // previous frame view-projection
 
-struct MBVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-MBVaryings MBPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    MBVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Reconstruct world position from depth + UV
 float3 ReconstructWorldPos(float2 uv, float rawDepth)
@@ -53,7 +39,7 @@ float2 ReprojectToPrevUV(float3 worldPos)
     return prevUV * 0.5 + 0.5;
 }
 
-float4 MBFragment(MBVaryings input) : SV_Target
+float4 MBFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

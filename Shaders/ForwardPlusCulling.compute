@@ -1,75 +1,49 @@
+#pragma kernel ClearTiles
 #pragma kernel CullLights
 
-// lightBounds[i] = (xMin, yMin, xMax, yMax) in screen UV
 StructuredBuffer<float4> _LightBounds;
-// lightZRanges[i] = (zMin, zMax) in linear eye depth
 StructuredBuffer<float2> _LightZRanges;
-int _LightCount;
-
-// Tile bitmask: wordsPerTile uint32 per tile, bit i = light i affects this tile
 RWStructuredBuffer<uint> _TileBitmask;
-
-float4 _TileCount;   // xy = tile count, z = dataStride, w = wordsPerTile
-float2 _ScreenUVToTileCoords;
-float2 _ScreenSize;  // screen width, height in pixels
-
-// 2.5D depth culling (optional — requires DepthPrePass)
-int _UseDepth25D;
+int _LightCount, _UseDepth25D;
+float4 _TileCount; // width, height, row stride, words per tile
+float2 _ScreenUVToTileCoords, _ScreenSize;
 Texture2D _DepthTexture;
 float4 _DepthZBufferParams;
 
-// Each thread handles one light. Compute which tiles the light overlaps,
-// then set bits in those tiles' bitmask using InterlockedOr.
-// Dispatch: ceil(lightCount / 64) groups, 64 threads per group.
-
-[numthreads(64, 1, 1)]
-void CullLights(uint3 dispatchId : SV_DispatchThreadID)
+[numthreads(8, 8, 1)]
+void ClearTiles(uint3 id : SV_DispatchThreadID)
 {
-    int lightIdx = dispatchId.x;
-    if (lightIdx >= _LightCount)
-        return;
+    if (any(id.xy >= (uint2)_TileCount.xy)) return;
+    uint words = (uint)_TileCount.w;
+    uint offset = (id.y * (uint)_TileCount.z + id.x) * words;
+    for (uint w = 0; w < words; w++) _TileBitmask[offset + w] = 0;
+}
 
-    int tileCountX = (int)_TileCount.x;
-    int tileCountY = (int)_TileCount.y;
-    int dataStride = (int)_TileCount.z;
-    int wordsPerTile = (int)_TileCount.w;
-
-    float4 b = _LightBounds[lightIdx];
-
-    // Compute tile range this light covers
-    int minTx = max(0, (int)ceil(b.x * _ScreenUVToTileCoords.x) - 1);
-    int maxTx = min(tileCountX - 1, (int)floor(b.z * _ScreenUVToTileCoords.x));
-    int minTy = max(0, (int)ceil(b.y * _ScreenUVToTileCoords.y) - 1);
-    int maxTy = min(tileCountY - 1, (int)floor(b.w * _ScreenUVToTileCoords.y));
-
-    int wordIdx = lightIdx / 32;
-    int bitIdx = lightIdx % 32;
-    uint bitMask = 1u << bitIdx;
-
-    // 2.5D: sample depth at tile center if needed
-    // For per-light iteration, we check each tile's depth against this light's Z range
-    float2 zRange = _LightZRanges[lightIdx];
-
-    // Iterate only over tiles this light covers
-    for (int ty = minTy; ty <= maxTy; ty++)
+// Cooperate on one light's screen rect instead of scanning all lights in every tile.
+[numthreads(8, 8, 1)]
+void CullLights(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
+{
+    int light = (int)group.x;
+    if (light >= _LightCount) return;
+    int2 size = (int2)_TileCount.xy;
+    float4 b = _LightBounds[light];
+    int2 first = max(0, (int2)ceil(b.xy * _ScreenUVToTileCoords) - 1);
+    int2 last = min(size - 1, (int2)floor(b.zw * _ScreenUVToTileCoords));
+    int words = (int)_TileCount.w;
+    uint bit = 1u << (light & 31);
+    for (int y = first.y + (int)lane.y; y <= last.y; y += 8)
+    for (int x = first.x + (int)lane.x; x <= last.x; x += 8)
     {
-        for (int tx = minTx; tx <= maxTx; tx++)
+        if (_UseDepth25D)
         {
-            if (_UseDepth25D)
-            {
-                // Sample depth at tile center
-                float2 tileCenterUV = (float2(tx, ty) + 0.5) / float2(tileCountX, tileCountY);
-                int2 depthPixel = int2(tileCenterUV * _ScreenSize);
-                depthPixel = clamp(depthPixel, int2(0, 0), int2((int)_ScreenSize.x - 1, (int)_ScreenSize.y - 1));
-                float rawDepth = _DepthTexture.Load(int3(depthPixel, 0)).r;
-                float tileEyeDepth = 1.0 / (_DepthZBufferParams.z * rawDepth + _DepthZBufferParams.w);
-                if (tileEyeDepth < zRange.x || tileEyeDepth > zRange.y)
-                    continue;
-            }
-
-            int linearIdx = ty * dataStride + tx;
-            int baseOffset = linearIdx * wordsPerTile;
-            InterlockedOr(_TileBitmask[baseOffset + wordIdx], bitMask);
+            float2 range = _LightZRanges[light];
+            float2 uv = (float2(x, y) + 0.5) / float2(size);
+            int2 pixel = clamp(int2(uv * _ScreenSize), 0, int2(_ScreenSize) - 1);
+            float raw = _DepthTexture.Load(int3(pixel, 0)).r;
+            float depth = 1.0 / (_DepthZBufferParams.z * raw + _DepthZBufferParams.w);
+            if (depth < range.x || depth > range.y) continue;
         }
+        int offset = (y * (int)_TileCount.z + x) * words;
+        InterlockedOr(_TileBitmask[offset + (light >> 5)], bit);
     }
 }

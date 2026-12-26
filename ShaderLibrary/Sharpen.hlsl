@@ -9,23 +9,9 @@ float _SharpenIntensity;
 float _SharpenRadius;
 float4 _SharpenTexelSize;
 
-struct SharpenVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
+#include "PostFXVertex.hlsl"
 
-SharpenVaryings SharpenPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    SharpenVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
-
-float4 SharpenFragment(SharpenVaryings input) : SV_Target
+float4 SharpenFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

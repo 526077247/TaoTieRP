@@ -81,8 +81,79 @@ namespace TaoTie.RenderPipelines
 
 		TextureHandle directionalAtlas, otherAtlas;
 
-		public void Setup(CullingResults cullingResults, ShadowSettings settings)
+		/// <summary>
+		/// Optional revision covering every non-directional shadow caster for this camera.
+		/// Return null for dynamic/unknown scenes. Change the revision on visibility, LOD,
+		/// material, animation, mesh or vertex deformation changes, including time-dependent shaders.
+		/// </summary>
+		public static System.Func<Camera, ulong?> StaticCasterRevision { get; set; }
+
+		static RTHandle cachedAtlas;
+		static bool validAtlas;
+		static System.Func<Camera, ulong?> lastProvider;
+		static (Camera, Matrix4x4, Matrix4x4, int, float, float, int, ulong) lastView;
+		static readonly (Light, Matrix4x4, Vector4, Vector2, int, int)[] lastLights =
+			new (Light, Matrix4x4, Vector4, Vector2, int, int)[maxShadowedOtherLightCount];
+
+		Camera camera;
+		bool reuseAtlas, recordAtlas;
+
+		internal static void ReleaseAtlas()
 		{
+			cachedAtlas?.Release();
+			cachedAtlas = null;
+			validAtlas = false;
+			lastView = default;
+			lastProvider = null;
+			System.Array.Clear(lastLights, 0, lastLights.Length);
+		}
+
+		TextureHandle OtherAtlas(RenderGraph graph, RenderGraphBuilder builder, TextureDesc desc)
+		{
+			reuseAtlas = recordAtlas = false;
+			ulong? revision = camera && camera.cameraType == CameraType.Game
+				? StaticCasterRevision?.Invoke(camera) : null;
+			if (!revision.HasValue)
+			{
+				if (cachedAtlas != null) ReleaseAtlas();
+				return builder.WriteTexture(graph.CreateTexture(desc));
+			}
+			if (cachedAtlas == null || !cachedAtlas.rt || !cachedAtlas.rt.IsCreated() ||
+				cachedAtlas.rt.width != desc.width)
+			{
+				ReleaseAtlas();
+				cachedAtlas = RTHandles.Alloc(desc.width, desc.height, depthBufferBits: desc.depthBufferBits,
+					colorFormat: UnityEngine.Experimental.Rendering.GraphicsFormat.None,
+					filterMode: desc.filterMode, isShadowMap: true, name: desc.name);
+			}
+
+			var view = (camera, camera.worldToCameraMatrix, camera.projectionMatrix, camera.cullingMask,
+				settings.maxDistance, settings.OtherFilterSize, shadowedOtherLightCount, revision.Value);
+			reuseAtlas = validAtlas && lastProvider == StaticCasterRevision && lastView.Equals(view);
+			lastProvider = StaticCasterRevision;
+			lastView = view;
+			var lights = cullingResults.visibleLights;
+			for (int i = 0; i < shadowedOtherLightCount;)
+			{
+				var entry = shadowedOtherLights[i];
+				var visible = lights[entry.visibleLightIndex];
+				var light = visible.light;
+				var key = (light, visible.localToWorldMatrix,
+					new Vector4(visible.range, visible.spotAngle, light.shadowNearPlane, entry.isPoint ? 1 : 0),
+					new Vector2(entry.normalBias, entry.slopeScaleBias), light.cullingMask, light.renderingLayerMask);
+				reuseAtlas &= lastLights[i].Equals(key);
+				lastLights[i] = key;
+				i += entry.isPoint ? 6 : 1;
+			}
+			recordAtlas = !reuseAtlas;
+			validAtlas = reuseAtlas;
+			var texture = graph.ImportTexture(cachedAtlas);
+			return reuseAtlas ? builder.ReadTexture(texture) : builder.WriteTexture(texture);
+		}
+
+		public void Setup(CullingResults cullingResults, ShadowSettings settings, Camera camera = null)
+		{
+			this.camera = camera;
 			this.cullingResults = cullingResults;
 			this.settings = settings;
 			shadowedDirLightCount = shadowedOtherLightCount = 0;
@@ -191,7 +262,7 @@ namespace TaoTie.RenderPipelines
 			desc.width = desc.height = atlasSize;
 			desc.name = "Other Shadow Atlas";
 			otherAtlas = shadowedOtherLightCount > 0
-				? builder.WriteTexture(renderGraph.CreateTexture(desc))
+				? OtherAtlas(renderGraph, builder, desc)
 				: renderGraph.defaultResources.defaultShadowTexture;
 			return new ShadowTextures(directionalAtlas, otherAtlas);
 		}
@@ -324,30 +395,34 @@ namespace TaoTie.RenderPipelines
 			int atlasSize = (int) settings.other.atlasSize;
 			atlasSizes.z = atlasSize;
 			atlasSizes.w = 1f / atlasSize;
-			buffer.SetRenderTarget(
-				otherAtlas,
-				RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
-			buffer.ClearRenderTarget(true, false, Color.clear);
 			buffer.SetGlobalFloat(shadowPancakingId, 0f);
 			buffer.BeginSample("Other Shadows");
-			ExecuteBuffer();
-
-			int tiles = shadowedOtherLightCount;
-			int split = tiles <= 1 ? 1 : tiles <= 4 ? 2 : 4;
-			int tileSize = atlasSize / split;
-
-			for (int i = 0; i < shadowedOtherLightCount;)
+			if (!reuseAtlas)
 			{
-				if (shadowedOtherLights[i].isPoint)
+				buffer.SetRenderTarget(
+					otherAtlas,
+					RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+				buffer.ClearRenderTarget(true, false, Color.clear);
+				ExecuteBuffer();
+
+				int tiles = shadowedOtherLightCount;
+				int split = tiles <= 1 ? 1 : tiles <= 4 ? 2 : 4;
+				int tileSize = atlasSize / split;
+
+				for (int i = 0; i < shadowedOtherLightCount;)
 				{
-					RenderPointShadows(i, split, tileSize);
-					i += 6;
+					if (shadowedOtherLights[i].isPoint)
+					{
+						RenderPointShadows(i, split, tileSize);
+						i += 6;
+					}
+					else
+					{
+						RenderSpotShadows(i, split, tileSize);
+						i += 1;
+					}
 				}
-				else
-				{
-					RenderSpotShadows(i, split, tileSize);
-					i += 1;
-				}
+				validAtlas = recordAtlas;
 			}
 
 			buffer.SetGlobalMatrixArray(otherShadowMatricesId, otherShadowMatrices);

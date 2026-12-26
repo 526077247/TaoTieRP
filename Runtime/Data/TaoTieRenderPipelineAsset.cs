@@ -10,6 +10,21 @@ namespace TaoTie.RenderPipelines
 #endif
         [SerializeField] public TaoTieRenderPipelineSettings settings = new TaoTieRenderPipelineSettings();
 
+        [SerializeField, HideInInspector] internal TextAsset smaaTables;
+
+#if UNITY_EDITOR
+        public void SetSMAABuildDependency(bool include)
+        {
+            var tables = include ? UnityEditor.AssetDatabase.LoadAssetAtPath<TextAsset>(SMAATextures.AssetPath) : null;
+            if (include && !tables)
+                throw new UnityEditor.Build.BuildFailedException("SMAA lookup tables are missing");
+            if (tables == smaaTables) return;
+            smaaTables = tables;
+            UnityEditor.EditorUtility.SetDirty(this);
+            UnityEditor.AssetDatabase.SaveAssetIfDirty(this);
+        }
+#endif
+
         protected override RenderPipeline CreatePipeline()
         {
             EnsureShader(ref settings.cameraRendererShader, "Hidden/TaoTie RP/Camera Renderer");

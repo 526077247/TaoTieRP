@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Experimental.Rendering.RenderGraphModule;
@@ -20,9 +19,6 @@ namespace TaoTie.RenderPipelines
             ccLumSatID = Shader.PropertyToID("_CCLumSat"),
             ccTexelSizeID = Shader.PropertyToID("_CCTexelSize");
 
-        static Material ccMaterial;
-        static Shader cachedShader;
-        static bool disposedRegistered;
         bool lutsDisposeRegistered;
 
         [HideInInspector] public Shader ccShader;
@@ -66,7 +62,6 @@ namespace TaoTie.RenderPipelines
         public ColorCurveSettings Settings => settings;
         public override string DisplayName => "Color Curves";
         public override string ShaderName => "Hidden/TaoTie RP/Color Curves";
-        public override IReadOnlyList<string> RequiredPassNames => System.Array.Empty<string>();
 
         public override void EnsureShaderReference()
         {
@@ -194,21 +189,24 @@ namespace TaoTie.RenderPipelines
         {
             if (!IsEnabled) return source;
 
-            EnsureMaterial();
+            var ccMaterial = GetMaterial(ccShader);
+            if (!lutsDisposeRegistered)
+            {
+                RegisterDispose(DestroyLUTs);
+                lutsDisposeRegistered = true;
+            }
             if (ccMaterial == null) return source;
 
             EnsureLUTs();
 
-            GraphicsFormat colorFormat = stack.UseHDR &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
+            GraphicsFormat colorFormat = ColorFormatFor(stack.UseHDR);
 
             using RenderGraphBuilder builder = renderGraph.AddRenderPass(
                 sampler.name, out CCRenderPass pass, sampler);
 
             TextureHandle colorSource = source.IsValid() ? source : textures.colorAttachment;
             pass.source = builder.ReadTexture(colorSource);
+            pass.material = ccMaterial;
             pass.camera = stack.Camera;
             pass.bufferSize = stack.BufferSize;
             pass.masterLUT = masterLUT;
@@ -230,49 +228,6 @@ namespace TaoTie.RenderPipelines
                 static (pass, context) => pass.Render(context));
 
             return pass.resultTexture;
-        }
-
-        void EnsureMaterial()
-        {
-            Shader shader = ccShader;
-            if (shader == null)
-            {
-                if (cachedShader == null)
-                    cachedShader = Shader.Find(ShaderName);
-                shader = cachedShader;
-            }
-            else
-            {
-                cachedShader = shader;
-            }
-            if (ccMaterial == null || ccMaterial.shader != shader)
-            {
-                if (shader == null) { ccMaterial = null; return; }
-                if (ccMaterial != null) CoreUtils.Destroy(ccMaterial);
-                ccMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            }
-            if (!disposedRegistered)
-            {
-                disposedRegistered = true;
-                RegisterDispose(Dispose);
-            }
-            if (!lutsDisposeRegistered)
-            {
-                lutsDisposeRegistered = true;
-                RegisterDispose(DestroyLUTs);
-            }
-        }
-
-        protected override void DisposeInternal() => Dispose();
-
-        static void Dispose()
-        {
-            if (ccMaterial != null)
-            {
-                CoreUtils.Destroy(ccMaterial);
-                ccMaterial = null;
-            }
-            disposedRegistered = false;
         }
 
         void DestroyLUTs()
@@ -298,6 +253,7 @@ namespace TaoTie.RenderPipelines
         class CCRenderPass
         {
             public TextureHandle source;
+            public Material material;
             public Camera camera;
             public Vector2Int bufferSize;
             public Texture masterLUT, rgbLUT, hueHueLUT, hueSatLUT, satSatLUT, lumSatLUT;
@@ -319,7 +275,7 @@ namespace TaoTie.RenderPipelines
                     RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
                 cmd.SetViewport(new Rect(0, 0, bufferSize.x, bufferSize.y));
                 cmd.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
-                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, ccMaterial, 0, 0);
+                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 0);
                 cmd.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
 
                 context.renderContext.ExecuteCommandBuffer(cmd);

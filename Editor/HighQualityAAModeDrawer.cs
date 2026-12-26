@@ -4,6 +4,27 @@ using UnityEngine.Rendering;
 
 namespace TaoTie.RenderPipelines.Editor
 {
+    [CustomPropertyDrawer(typeof(SMAABuildAttribute))]
+    public sealed class SMAABuildDrawer : PropertyDrawer
+    {
+        static readonly GUIContent include = new("SMAA 打包",
+            "勾选后可在运行时切换到 SMAA。已选择 SMAA 时自动包含。WebGL 1 始终剔除。");
+
+        public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
+        {
+            var path = property.propertyPath;
+            var aa = property.serializedObject.FindProperty(
+                path.Substring(0, path.LastIndexOf('.') + 1) + nameof(CameraBufferSettings.postProcessAA));
+            bool required = aa != null && !aa.hasMultipleDifferentValues &&
+                aa.intValue == (int)CameraBufferSettings.PostProcessAA.SMAA;
+            using var scope = new EditorGUI.PropertyScope(position, include, property);
+            using var disabled = new EditorGUI.DisabledScope(required);
+            EditorGUI.BeginChangeCheck();
+            bool keep = EditorGUI.Toggle(position, scope.content, required || !property.boolValue);
+            if (EditorGUI.EndChangeCheck()) property.boolValue = !keep;
+        }
+    }
+
     [CustomPropertyDrawer(typeof(MSAAFieldAttribute))]
     public class HighQualityAAModeDrawer : PropertyDrawer
     {

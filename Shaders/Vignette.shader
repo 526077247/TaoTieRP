@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Vignette" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/Vignette.hlsl"
-            #pragma vertex VignettePassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment VignetteFragment
             ENDHLSL
         }

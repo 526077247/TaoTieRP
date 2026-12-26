@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Motion Blur" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/MotionBlur.hlsl"
-            #pragma vertex MBPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment MBFragment
             ENDHLSL
         }

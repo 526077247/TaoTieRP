@@ -51,7 +51,7 @@ namespace TaoTie.RenderPipelines
             buffer.SetRenderTarget(
                 colorAttachment,
                 RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
-            buffer.SetViewport(new Rect(0, 0, copier.Camera.pixelWidth, copier.Camera.pixelHeight));
+            // SetRenderTarget already selects the full scaled attachment.
             buffer.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 0);
             // Restore the SAME jittered projection SetupPass applied, not the raw camera
             // projection. Otherwise transparent geometry rendered after this pass (e.g. the

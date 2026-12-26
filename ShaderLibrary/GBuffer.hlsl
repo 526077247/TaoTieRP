@@ -4,7 +4,7 @@
 // G-Buffer layout:
 // RT0: RGB = albedo, A = occlusion
 // RT1: RG = octahedral-encoded normal.xy (remapped to [0,1]), B = metallic, A = smoothness
-// RT2: RGB = emission, A = 1
+// RT2: RGB = linear emission plus indirect lighting, A = rendering layer mask
 // Normals are stored in [0,1] range so the format works with both UNorm and SFloat textures.
 
 struct GBufferOutput {

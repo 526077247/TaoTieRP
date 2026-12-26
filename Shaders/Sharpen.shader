@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Sharpen" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/Sharpen.hlsl"
-            #pragma vertex SharpenPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment SharpenFragment
             ENDHLSL
         }

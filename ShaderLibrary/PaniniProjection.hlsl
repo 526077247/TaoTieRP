@@ -12,21 +12,7 @@ TEXTURE2D(_PPSource);
 float _PPDistance;    // [0, 1] distortion strength
 float _PPCropToFit;   // [0, 1] crop to fit screen
 
-struct PPVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-PPVaryings PPPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    PPVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Panini projection (stereographic variant)
 float2 PaniniProject(float2 viewPos, float distance)
@@ -47,7 +33,7 @@ float2 PaniniProject(float2 viewPos, float distance)
     return projected;
 }
 
-float4 PPFragment(PPVaryings input) : SV_Target
+float4 PPFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

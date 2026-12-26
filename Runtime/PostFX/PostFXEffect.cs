@@ -43,6 +43,79 @@ namespace TaoTie.RenderPipelines
         /// <summary>子类实现：释放自身的静态 material 等资源。默认无操作。</summary>
         protected virtual void DisposeInternal() { }
 
+        static readonly Dictionary<Shader, Material> materials = new();
+        static GraphicsFormat? cachedFormat;
+        static GraphicsFormat hdrFormat => cachedFormat ??= SystemInfo.IsFormatSupported(
+            GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
+            ? GraphicsFormat.R16G16B16A16_SFloat : GraphicsFormat.R8G8B8A8_UNorm;
+
+        internal static GraphicsFormat ColorFormatFor(bool hdr) =>
+            hdr ? hdrFormat : GraphicsFormat.R8G8B8A8_UNorm;
+
+        protected Material GetMaterial(Shader shader)
+        {
+            if (!shader) shader = Shader.Find(ShaderName);
+            if (!shader) return null;
+            if (materials.TryGetValue(shader, out var material) && material) return material;
+            if (materials.Count == 0) RegisterDispose(ReleaseMaterials);
+            return materials[shader] = CoreUtils.CreateEngineMaterial(shader);
+        }
+
+        internal static void ReleaseMaterials()
+        {
+            foreach (var material in materials.Values) CoreUtils.Destroy(material);
+            materials.Clear();
+        }
+
+        protected delegate void BindParameters<T>(CommandBuffer cmd, T parameters, Vector4 texelSize);
+
+        sealed class FullscreenPass<T> where T : struct
+        {
+            public Material material;
+            public Camera camera;
+            public Vector2Int size;
+            public TextureHandle source, result;
+            public int sourceId;
+            public T parameters;
+            public BindParameters<T> bind;
+
+            public void Render(RenderGraphContext context)
+            {
+                var cmd = context.cmd;
+                cmd.SetGlobalTexture(sourceId, source);
+                bind(cmd, parameters, new Vector4(1f / size.x, 1f / size.y, size.x, size.y));
+                cmd.SetRenderTarget(result, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+                cmd.SetViewport(new Rect(0, 0, size.x, size.y));
+                cmd.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
+                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 0);
+                cmd.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
+                context.renderContext.ExecuteCommandBuffer(cmd);
+                cmd.Clear();
+            }
+        }
+
+        protected TextureHandle DrawFullscreen<T>(RenderGraph graph, PostFXStack stack, TextureHandle source,
+            ProfilingSampler sampler, Shader shader, int sourceId, T parameters, BindParameters<T> bind) where T : struct
+        {
+            var material = GetMaterial(shader);
+            if (!material) return source;
+            using var builder = graph.AddRenderPass(sampler.name, out FullscreenPass<T> pass, sampler);
+            pass.material = material;
+            pass.camera = stack.Camera;
+            pass.size = stack.BufferSize;
+            pass.sourceId = sourceId;
+            pass.parameters = parameters;
+            pass.bind = bind;
+            pass.source = builder.ReadTexture(source);
+            var desc = new TextureDesc(pass.size.x, pass.size.y)
+            {
+                colorFormat = ColorFormatFor(stack.UseHDR), name = sampler.name
+            };
+            pass.result = builder.WriteTexture(graph.CreateTexture(desc));
+            builder.SetRenderFunc<FullscreenPass<T>>(static (p, context) => p.Render(context));
+            return pass.result;
+        }
+
         static bool registered;
         static readonly List<Action> disposeActions = new();
 

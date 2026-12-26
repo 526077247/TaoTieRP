@@ -22,6 +22,7 @@ namespace TaoTie.RenderPipelines
         static readonly float[] screenMaskEyeDepths =
             new float[ScreenMaskProviderRegistry.MaxCircles];
 
+        static readonly CameraBufferSettings.TAASettings defaultTaaSettings = new();
         static CameraSettings defaultCameraSettings = new CameraSettings();
 
         PostFXStack postFXStack = new PostFXStack();
@@ -87,7 +88,8 @@ namespace TaoTie.RenderPipelines
                 taaData.hasHistory ? (1f - taaSettings.baseBlendFactor) : 1f,
                 taaSettings.varianceClampScale,
                 taaData.GetJitter(),
-                invNonJitteredVP, taaData.prevViewProjMatrix, camera, useHDR);
+                invNonJitteredVP, taaData.prevViewProjMatrix, camera, useHDR,
+                renderGraph.ImportTexture(taaData.nextHistory));
         }
 
         void RecordPostFXAndDebug(
@@ -291,13 +293,15 @@ namespace TaoTie.RenderPipelines
 
             // Determine Forward+ early — needed for depth prepass decision
             int otherVisibleLightCount = 0;
-            var visibleLights = cullingResults.visibleLights;
-            for (int vi = 0; vi < visibleLights.Length; vi++)
+            if (shadowSettings.forwardPlus == ShadowSettings.ForwardPlusMode.Auto)
             {
-                var lt = visibleLights[vi].lightType;
-                if (lt == LightType.Point || lt == LightType.Spot)
-                    otherVisibleLightCount++;
+                var lights = cullingResults.visibleLights;
+                int threshold = forwardPlusActive ? ForwardPlusDisableThreshold : ForwardPlusEnableThreshold + 1;
+                for (int i = 0; i < lights.Length && otherVisibleLightCount < threshold; i++)
+                    if (lights[i].lightType is LightType.Point or LightType.Spot)
+                        otherVisibleLightCount++;
             }
+
             bool useForwardPlus = shadowSettings.forwardPlus switch
             {
                 ShadowSettings.ForwardPlusMode.Off => false,
@@ -336,7 +340,7 @@ namespace TaoTie.RenderPipelines
             TAACameraData taaData = null;
             Matrix4x4 nonJitteredProj = camera.projectionMatrix;
             Vector2 taaJitter = Vector2.zero;
-            var taaSettings = bufferSettings.taaSettings ?? new CameraBufferSettings.TAASettings();
+            var taaSettings = bufferSettings.taaSettings ?? defaultTaaSettings;
             // Detect projection mode change (perspective ↔ orthographic) and reset TAA history
             // to prevent wild reprojection artifacts after switching SceneView 2D mode.
             if (cameraSettings.allowHighQualityAA &&
@@ -403,14 +407,13 @@ namespace TaoTie.RenderPipelines
                 {
                     ScreenSpaceShadowsPass.Record(renderGraph, textures, bufferSize, camera);
                 }
+                if (useForwardPlus)
+                    ForwardPlusCullPass.Record(renderGraph, textures, useDepth25D);
+
+                TextureHandle gBufferNormals = default;
+#if !UNITY_WEBGL || UNITY_EDITOR
                 if (useDeferred)
                 {
-#if !UNITY_WEBGL || UNITY_EDITOR
-                    // --- Deferred path ---
-                    // Forward+ tile culling before GBuffer (depth from prepass)
-                    if (useForwardPlus)
-                        ForwardPlusCullPass.Record(renderGraph, textures, useDepth25D);
-
                     GBufferTextures gBuffer = GBufferPass.Record(
                         renderGraph, camera, cullingResults,
                         cameraSettings.renderingLayerMask, useHDR, bufferSize,
@@ -430,28 +433,54 @@ namespace TaoTie.RenderPipelines
                         renderGraph, copier, textures, gBuffer, shadowTextures,
                         deferredLightingShader, jitteredProj);
 
-                    // Skybox renders after deferred lighting, only where depth is far
+                    gBufferNormals = gBuffer.normalMetallicSmoothness;
+                }
+                else
+#endif
+                {
+                    GeometryPass.Record(renderGraph, camera, cullingResults,
+                        cameraSettings.renderingLayerMask, true, textures, shadowTextures);
+                }
+
+                if (isReflectionCamera)
+                {
+                    CopyAttachmentsPass.Record(renderGraph, useColorTexture, useDepthTexture, copier, textures);
+                    FinalPass.Record(renderGraph, copier, textures);
+                }
+                else
+                {
                     SkyboxPass.Record(renderGraph, camera, textures, bufferSize);
 
-                    CopyAttachmentsPass.Record(
-                        renderGraph, useColorTexture, useDepthTexture, copier, textures,
-                        false);
+                    bool copyColor = useColorTexture;
+                    if (useMSAA && useColorTexture)
+                    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                        ResolvePass.Record(renderGraph, textures);
+#else
+                        // Resolve directly into the opaque snapshot. The final resolve has a separate target.
+                        ResolvePass.Record(renderGraph, textures, true);
+                        copyColor = false;
+#endif
+                    }
+                    CopyAttachmentsPass.Record(renderGraph, copyColor, useDepthTexture && (useDeferred || !useDepthPrePass),
+                        copier, textures, useMSAA);
 
                     // SSAO (after depth copy, before transparent)
-                    bool useSSAO = shadowSettings.ssao.enabled && useDepthTexture &&
-                                   !isReflectionCamera &&
-                                   SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES2;
+                    bool useSSAO = shadowSettings.ssao.enabled && useDepthTexture;
                     if (useSSAO)
                         SSAOPass.Record(renderGraph, textures, bufferSize, shadowSettings.ssao, camera);
                     if (useSSAO) Shader.EnableKeyword("_SSAO_ENABLED");
                     else Shader.DisableKeyword("_SSAO_ENABLED");
 
-                    // Transparent objects always use forward path (with Forward+ if available).
                     if (useScreenSpaceShadows)
                         ScreenSpaceShadowsPostPass.Record(renderGraph);
                     GeometryPass.Record(
                         renderGraph, camera, cullingResults, cameraSettings.renderingLayerMask, false, textures, shadowTextures);
                     UnsupportedShadersPass.Record(renderGraph, camera, cullingResults);
+                    if (useMSAA)
+                    {
+                        ResolvePass.Record(renderGraph, textures);
+                    }
 
                     if (useTAA)
                     {
@@ -460,79 +489,12 @@ namespace TaoTie.RenderPipelines
                     }
 
                     SetupPostFXStack(camera, cameraSettings, bufferSettings, postFXSettings, bufferSize,
-                        true, gBuffer.normalMetallicSmoothness, useHDR, msaaSamples,
+                        useDeferred, gBufferNormals, useHDR, MSAASamples.None,
                         shadowTextures);
                     RecordPostFXAndDebug(renderGraph, copier, textures, useDepthTexture,
                         postFXStack, (int) settings.colorLUTResolution,
                         settings, camera, hasActivePostFX, bufferSize, useHDR,
                         cullingResults, cameraSettings.renderingLayerMask, useTAA);
-#endif
-                }
-                else
-                {
-                    // Forward+ tile culling (after depth prepass, before geometry)
-                    if (useForwardPlus)
-                        ForwardPlusCullPass.Record(renderGraph, textures, useDepth25D);
-
-                    GeometryPass.Record(
-                        renderGraph, camera, cullingResults, cameraSettings.renderingLayerMask, true, textures, shadowTextures);
-
-                    if (!isReflectionCamera)
-                    {
-                        SkyboxPass.Record(renderGraph, camera, textures, bufferSize);
-
-                        if (useMSAA)
-                        {
-                            ResolvePass.Record(renderGraph, textures);
-                        }
-
-                        CopyAttachmentsPass.Record(
-                            renderGraph, useColorTexture, useDepthTexture && !useDepthPrePass,
-                            copier, textures, useMSAA);
-
-                        // SSAO (after depth copy, before transparent)
-                        bool useSSAO = shadowSettings.ssao.enabled && useDepthTexture &&
-                                       !isReflectionCamera;
-                        if (useSSAO)
-                            SSAOPass.Record(renderGraph, textures, bufferSize, shadowSettings.ssao, camera);
-                        if (useSSAO) Shader.EnableKeyword("_SSAO_ENABLED");
-                        else Shader.DisableKeyword("_SSAO_ENABLED");
-
-                        if (useScreenSpaceShadows)
-                            ScreenSpaceShadowsPostPass.Record(renderGraph);
-                        GeometryPass.Record(
-                            renderGraph, camera, cullingResults, cameraSettings.renderingLayerMask, false, textures, shadowTextures);
-                        UnsupportedShadersPass.Record(renderGraph, camera, cullingResults);
-                        if (useMSAA)
-                        {
-                            ResolvePass.Record(renderGraph, textures);
-                        }
-
-                        if (useTAA)
-                        {
-                            RecordTAA(renderGraph, textures, taaData, bufferSize,
-                                taaSettings, nonJitteredProj, camera, useHDR);
-                        }
-
-                        SetupPostFXStack(camera, cameraSettings, bufferSettings, postFXSettings, bufferSize,
-                            false, default, useHDR, MSAASamples.None,
-                            shadowTextures);
-                        RecordPostFXAndDebug(renderGraph, copier, textures, useDepthTexture,
-                            postFXStack, (int) settings.colorLUTResolution,
-                            settings, camera, hasActivePostFX, bufferSize, useHDR,
-                            cullingResults, cameraSettings.renderingLayerMask, useTAA);
-                    }
-                    else
-                    {
-                        if (useColorTexture || useDepthTexture)
-                        {
-                            CopyAttachmentsPass.Record(
-                                renderGraph, useColorTexture, useDepthTexture,
-                                copier, textures, false);
-                        }
-
-                        FinalPass.Record(renderGraph, copier, textures);
-                    }
                 }
             }
 
@@ -586,26 +548,19 @@ namespace TaoTie.RenderPipelines
             buffer.Clear();
 
             // Draw opaque geometry
-            var sortingSettings = new SortingSettings(camera) { criteria = SortingCriteria.CommonOpaque };
-            var drawingSettings = new DrawingSettings(geometryShaderTagIDs[0], sortingSettings);
-            drawingSettings.SetShaderPassName(1, geometryShaderTagIDs[1]);
-            drawingSettings.perObjectData = PerObjectData.ReflectionProbes | PerObjectData.Lightmaps |
-                PerObjectData.ShadowMask | PerObjectData.LightProbe | PerObjectData.OcclusionProbe |
-                PerObjectData.LightProbeProxyVolume | PerObjectData.OcclusionProbeProxyVolume;
-            var filteringSettings = new FilteringSettings(RenderQueueRange.opaque,
-                cameraSettings.renderingLayerMask);
-            context.DrawRenderers(cullingResults, ref drawingSettings, ref filteringSettings);
+            DrawQueue(RenderQueueRange.opaque, SortingCriteria.CommonOpaque);
+            DrawQueue(RenderQueueRange.transparent, SortingCriteria.CommonTransparent);
 
-            // Draw transparent geometry
-            sortingSettings = new SortingSettings(camera) { criteria = SortingCriteria.CommonTransparent };
-            drawingSettings = new DrawingSettings(geometryShaderTagIDs[0], sortingSettings);
-            drawingSettings.SetShaderPassName(1, geometryShaderTagIDs[1]);
-            drawingSettings.perObjectData = PerObjectData.ReflectionProbes | PerObjectData.Lightmaps |
-                PerObjectData.ShadowMask | PerObjectData.LightProbe | PerObjectData.OcclusionProbe |
-                PerObjectData.LightProbeProxyVolume | PerObjectData.OcclusionProbeProxyVolume;
-            filteringSettings = new FilteringSettings(RenderQueueRange.transparent,
-                cameraSettings.renderingLayerMask);
-            context.DrawRenderers(cullingResults, ref drawingSettings, ref filteringSettings);
+            void DrawQueue(RenderQueueRange queue, SortingCriteria criteria)
+            {
+                var sortingSettings = new SortingSettings(camera) { criteria = criteria };
+                var drawingSettings = new DrawingSettings(geometryShaderTagIDs[0], sortingSettings);
+                drawingSettings.SetShaderPassName(1, geometryShaderTagIDs[1]);
+                drawingSettings.perObjectData = GeometryPass.ObjectData;
+                var filteringSettings = new FilteringSettings(queue,
+                    cameraSettings.renderingLayerMask);
+                context.DrawRenderers(cullingResults, ref drawingSettings, ref filteringSettings);
+            }
 
             context.Submit();
             CommandBufferPool.Release(buffer);
@@ -625,6 +580,8 @@ namespace TaoTie.RenderPipelines
             TAAResolvePass.Dispose();
             TAACameraData.CleanupAll();
             MotionCameraData.CleanupAll();
+            PostFXEffect.ReleaseMaterials();
+            postFXStack.ColorLut.Dispose();
             SMAATextures.Dispose();
             SSAOPass.Dispose();
             ScreenSpaceShadowsPass.Dispose();

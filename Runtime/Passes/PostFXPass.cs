@@ -20,18 +20,12 @@ namespace TaoTie.RenderPipelines
 		}
 
 
-		static readonly GraphicsFormat colorFormat =
-			SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-				? GraphicsFormat.R16G16B16A16_SFloat
-				: GraphicsFormat.R8G8B8A8_UNorm;
-#if !SMAA_DISABLED || UNITY_EDITOR
+		static GraphicsFormat colorFormat => PostFXEffect.ColorFormatFor(true);
 		static readonly GraphicsFormat smaaEdgeFormat = GraphicsFormat.R8G8_UNorm;
 
 		private static readonly int
 			_SMAAAreaTexId = Shader.PropertyToID("_SMAAAreaTex"),
 			_SMAASearchTexId = Shader.PropertyToID("_SMAASearchTex");
-#endif
-		GraphicsFormat format;
 
 		PostFXStack stack;
 
@@ -57,23 +51,18 @@ namespace TaoTie.RenderPipelines
 			stack.SourceSize = stack.BufferSize;
 
 			var postProcessAA = stack.BufferSettings.postProcessAA;
+			int colorPass = stack.GetPassIndex(colorLUTResolution > 0
+				? PostFXPassNames.ApplyColorGrading : PostFXPassNames.Copy);
 
 			RenderTargetIdentifier finalSource;
 			int finalPass;
-			if (postProcessAA == CameraBufferSettings.PostProcessAA.FXAA
-#if SMAA_DISABLED && !UNITY_EDITOR
-			    || postProcessAA == CameraBufferSettings.PostProcessAA.SMAA
-#endif
-			   )
+			if (postProcessAA == CameraBufferSettings.PostProcessAA.FXAA ||
+			    (postProcessAA == CameraBufferSettings.PostProcessAA.SMAA && !SMAATextures.Available))
 			{
 				finalSource = colorGradingResult;
 				finalPass = stack.GetPassIndex(PostFXPassNames.FXAA);
-				if (colorLUTResolution > 0)
-					stack.Draw(buffer, colorSource, finalSource, stack.GetPassIndex(PostFXPassNames.ApplyColorGrading));
-				else
-					stack.Draw(buffer, colorSource, finalSource, stack.GetPassIndex(PostFXPassNames.Copy));
+				stack.Draw(buffer, colorSource, finalSource, colorPass);
 			}
-#if !SMAA_DISABLED || UNITY_EDITOR
 			else if (postProcessAA == CameraBufferSettings.PostProcessAA.SMAA)
 			{
 				// Ensure lookup textures are created
@@ -82,10 +71,7 @@ namespace TaoTie.RenderPipelines
 				buffer.SetGlobalTexture(_SMAASearchTexId, SMAATextures.SearchTex);
 
 				// Apply color grading first into colorGradingResult
-				if (colorLUTResolution > 0)
-					stack.Draw(buffer, colorSource, colorGradingResult, stack.GetPassIndex(PostFXPassNames.ApplyColorGrading));
-				else
-					stack.Draw(buffer, colorSource, colorGradingResult, stack.GetPassIndex(PostFXPassNames.Copy));
+				stack.Draw(buffer, colorSource, colorGradingResult, colorPass);
 
 				// SMAA Pass 1: Edge Detection (color -> edges)
 				stack.Draw(buffer, colorGradingResult, smaaEdges, stack.GetPassIndex(PostFXPassNames.SMAAEdgeDetection));
@@ -100,13 +86,10 @@ namespace TaoTie.RenderPipelines
 				finalSource = smaaResult;
 				finalPass = stack.GetPassIndex(PostFXPassNames.Copy);
 			}
-#endif
 			else
 			{
 				finalSource = colorSource;
-				finalPass = colorLUTResolution > 0
-					? stack.GetPassIndex(PostFXPassNames.ApplyColorGrading)
-					: stack.GetPassIndex(PostFXPassNames.Copy);
+				finalPass = colorPass;
 			}
 
 			if (scaleMode == ScaleMode.None)
@@ -193,59 +176,28 @@ namespace TaoTie.RenderPipelines
 						? ScaleMode.Bicubic
 						: ScaleMode.Linear;
 			}
-#if !SMAA_DISABLED || UNITY_EDITOR
-			bool applyFXAA = stack.BufferSettings.postProcessAA == CameraBufferSettings.PostProcessAA.FXAA;
-			bool applySMAA = stack.BufferSettings.postProcessAA == CameraBufferSettings.PostProcessAA.SMAA;
-			bool needsColorGradingResult = applyFXAA || applySMAA;
-#else
-			bool needsColorGradingResult =
-				stack.BufferSettings.postProcessAA == CameraBufferSettings.PostProcessAA.FXAA
-				|| stack.BufferSettings.postProcessAA == CameraBufferSettings.PostProcessAA.SMAA;
-#endif
-			if (needsColorGradingResult || pass.scaleMode != ScaleMode.None)
+			var aa = stack.BufferSettings.postProcessAA;
+			var desc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y) { colorFormat = colorFormat };
+			if (aa != CameraBufferSettings.PostProcessAA.Off)
 			{
-				pass.format = colorFormat;
-				var desc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y)
-				{
-					colorFormat = pass.format
-				};
-				if (needsColorGradingResult)
-				{
-					desc.name = "Color Grading Result";
-					pass.colorGradingResult = builder.CreateTransientTexture(desc);
-				}
-
-				if (pass.scaleMode != ScaleMode.None)
-				{
-					desc.name = "Scaled Result";
-					pass.scaledResult = builder.CreateTransientTexture(desc);
-				}
+				desc.name = "Color Grading Result";
+				pass.colorGradingResult = builder.CreateTransientTexture(desc);
 			}
-#if !SMAA_DISABLED || UNITY_EDITOR
-			if (applySMAA)
+			if (pass.scaleMode != ScaleMode.None)
 			{
-				var edgeDesc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y)
-				{
-					colorFormat = smaaEdgeFormat,
-					name = "SMAA Edges"
-				};
-				pass.smaaEdges = builder.CreateTransientTexture(edgeDesc);
-
-				var weightDesc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y)
-				{
-					colorFormat = pass.format,
-					name = "SMAA Weights"
-				};
-				pass.smaaWeights = builder.CreateTransientTexture(weightDesc);
-
-				var resultDesc = new TextureDesc(stack.BufferSize.x, stack.BufferSize.y)
-				{
-					colorFormat = pass.format,
-					name = "SMAA Result"
-				};
-				pass.smaaResult = builder.CreateTransientTexture(resultDesc);
+				desc.name = "Scaled Result";
+				pass.scaledResult = builder.CreateTransientTexture(desc);
 			}
-#endif
+			if (aa == CameraBufferSettings.PostProcessAA.SMAA && SMAATextures.Available)
+			{
+				desc.name = "SMAA Weights";
+				pass.smaaWeights = builder.CreateTransientTexture(desc);
+				desc.name = "SMAA Result";
+				pass.smaaResult = builder.CreateTransientTexture(desc);
+				desc.name = "SMAA Edges";
+				desc.colorFormat = smaaEdgeFormat;
+				pass.smaaEdges = builder.CreateTransientTexture(desc);
+			}
 			builder.SetRenderFunc<PostFXPass>(
 				static (pass, context) => pass.Render(context));
 

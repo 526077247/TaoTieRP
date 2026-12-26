@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Volumetric Fog" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/VolumetricFog.hlsl"
-            #pragma vertex VFogPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment VolumetricFogFragment
             ENDHLSL
         }

@@ -8,6 +8,7 @@ namespace TaoTie.RenderPipelines
     public class TAACameraData
     {
         public RTHandle historyRT;
+        internal RTHandle nextHistory;
         public Matrix4x4 prevViewProjMatrix;
         public int frameIndex;
         public bool hasHistory;
@@ -29,52 +30,38 @@ namespace TaoTie.RenderPipelines
         {
             if (dataMap.TryGetValue(camera, out var data))
             {
-                if (data.historyRT != null)
-                {
-                    data.historyRT.Release();
-                    RTHandles.Release(data.historyRT);
-                    data.historyRT = null;
-                }
+                data.ReleaseHistory();
                 dataMap.Remove(camera);
             }
         }
 
         public static void CleanupAll()
         {
-            foreach (var kvp in dataMap)
-            {
-                if (kvp.Value.historyRT != null)
-                {
-                    kvp.Value.historyRT.Release();
-                    RTHandles.Release(kvp.Value.historyRT);
-                }
-            }
+            foreach (var data in dataMap.Values) data.ReleaseHistory();
             dataMap.Clear();
+        }
+
+        void ReleaseHistory()
+        {
+            historyRT?.Release();
+            nextHistory?.Release();
+            historyRT = nextHistory = null;
+            hasHistory = false;
         }
 
         public void EnsureHistoryTexture(int width, int height, bool useHDR)
         {
-            if (historyRT != null &&
-                (historyRT.rt.width != width || historyRT.rt.height != height))
-            {
-                historyRT.Release();
-                RTHandles.Release(historyRT);
-                historyRT = null;
-            }
+            var format = PostFXEffect.ColorFormatFor(useHDR);
+            if (historyRT != null && nextHistory != null && historyRT.rt && nextHistory.rt &&
+                historyRT.rt.IsCreated() && nextHistory.rt.IsCreated() &&
+                historyRT.rt.width == width && historyRT.rt.height == height &&
+                historyRT.rt.graphicsFormat == format) return;
 
-            if (historyRT == null)
-            {
-                var format = useHDR &&
-                    SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                    ? GraphicsFormat.R16G16B16A16_SFloat
-                    : GraphicsFormat.R8G8B8A8_UNorm;
-
-                historyRT = RTHandles.Alloc(
-                    width, height, 1, DepthBits.None, format,
-                    FilterMode.Bilinear, TextureWrapMode.Clamp,
-                    name: "TAA History");
-                hasHistory = false;
-            }
+            ReleaseHistory();
+            historyRT = RTHandles.Alloc(width, height, colorFormat: format, filterMode: FilterMode.Bilinear,
+                wrapMode: TextureWrapMode.Clamp, name: "TAA History A");
+            nextHistory = RTHandles.Alloc(width, height, colorFormat: format, filterMode: FilterMode.Bilinear,
+                wrapMode: TextureWrapMode.Clamp, name: "TAA History B");
         }
 
         float jitterScale = 1.0f;
@@ -109,6 +96,7 @@ namespace TaoTie.RenderPipelines
 
         public void AdvanceFrame()
         {
+            (historyRT, nextHistory) = (nextHistory, historyRT);
             frameIndex++;
             hasHistory = true;
         }

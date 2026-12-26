@@ -146,6 +146,7 @@ Shader "TaoTie RP/Lit" {
 			#pragma multi_compile _ LIGHTMAP_ON
 			#pragma multi_compile _ LOD_FADE_CROSSFADE
 			#pragma multi_compile_instancing
+			#pragma multi_compile _ _SSAO_ENABLED
 			#pragma vertex DeferredGBufferPassVertex
 			#pragma multi_compile _ _SCREEN_MASK_ENABLED
 			#pragma fragment DeferredGBufferPassFragment

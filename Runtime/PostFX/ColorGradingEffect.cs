@@ -19,19 +19,51 @@ namespace TaoTie.RenderPipelines
             PostFXPassNames.ColorGradingReinhard
         };
 
-        static readonly string[] colorGradingPassNames =
+        // Exact bit comparison of the numeric volume inputs. No hash collisions or boxing.
+        internal struct LutInputs
         {
-            PostFXPassNames.ColorGradingNone,
-            PostFXPassNames.ColorGradingACES,
-            PostFXPassNames.ColorGradingNeutral,
-            PostFXPassNames.ColorGradingReinhard
-        };
+            public ToneMappingSettings toneMapping;
+            public ColorAdjustmentsSettings colorAdjustments;
+            public WhiteBalanceSettings whiteBalance;
+            public SplitToningSettings splitToning;
+            public ChannelMixerSettings channelMixer;
+            public ShadowsMidtonesHighlightsSettings shadowsMidtonesHighlights;
+            public int logSpace;
 
-        static GraphicsFormat? colorFormatCache;
-        static GraphicsFormat ColorFormat => colorFormatCache ??=
-            SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
+            public unsafe bool SameAs(LutInputs other)
+            {
+                var value = this;
+                return Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemCmp(
+                    &value, &other, sizeof(LutInputs)) == 0;
+            }
+        }
+
+        internal sealed class LutCache
+        {
+            internal RTHandle texture;
+            internal Material material;
+            internal LutInputs previous;
+            internal bool valid;
+
+            internal void Ensure(int size)
+            {
+                if (texture != null && texture.rt && texture.rt.IsCreated() && texture.rt.height == size)
+                    return;
+                Dispose();
+                texture = RTHandles.Alloc(size * size, size, colorFormat: ColorFormat,
+                    filterMode: FilterMode.Bilinear, wrapMode: TextureWrapMode.Clamp, name: "Color LUT");
+            }
+
+            public void Dispose()
+            {
+                texture?.Release();
+                texture = null;
+                material = null;
+                valid = false;
+            }
+        }
+
+        static GraphicsFormat ColorFormat => ColorFormatFor(true);
 
         static readonly int
             colorGradingLUTId = Shader.PropertyToID("_ColorGradingLUT"),
@@ -167,23 +199,16 @@ namespace TaoTie.RenderPipelines
             using RenderGraphBuilder builder = renderGraph.AddRenderPass(
                 sampler.name, out ColorGradingRenderPass pass, sampler);
             pass.stack = stack;
-            pass.toneMapping = toneMapping;
-            pass.colorAdjustments = colorAdjustments;
-            pass.whiteBalance = whiteBalance;
-            pass.splitToning = splitToning;
-            pass.channelMixer = channelMixer;
-            pass.shadowsMidtonesHighlights = shadowsMidtonesHighlights;
-            pass.colorLUTResolution = stack.ColorLUTResolution;
-
-            int lutHeight = stack.ColorLUTResolution;
-            int lutWidth = lutHeight * lutHeight;
-            var desc = new TextureDesc(lutWidth, lutHeight)
+            pass.inputs = new LutInputs
             {
-                colorFormat = ColorFormat,
-                filterMode = FilterMode.Bilinear,
-                name = "Color LUT"
+                toneMapping = toneMapping, colorAdjustments = colorAdjustments, whiteBalance = whiteBalance,
+                splitToning = splitToning, channelMixer = channelMixer,
+                shadowsMidtonesHighlights = shadowsMidtonesHighlights,
+                logSpace = stack.BufferSettings.allowHDR && toneMapping.mode != ToneMappingSettings.Mode.None ? 1 : 0
             };
-            pass.colorLUT = builder.WriteTexture(renderGraph.CreateTexture(desc));
+            pass.colorLUTResolution = stack.ColorLUTResolution;
+            stack.ColorLut.Ensure(stack.ColorLUTResolution);
+            pass.colorLUT = builder.WriteTexture(renderGraph.ImportTexture(stack.ColorLut.texture));
 
             builder.SetRenderFunc<ColorGradingRenderPass>(
                 static (pass, context) => pass.Render(context));
@@ -195,18 +220,13 @@ namespace TaoTie.RenderPipelines
         class ColorGradingRenderPass
         {
             public PostFXStack stack;
-            public ToneMappingSettings toneMapping;
-            public ColorAdjustmentsSettings colorAdjustments;
-            public WhiteBalanceSettings whiteBalance;
-            public SplitToningSettings splitToning;
-            public ChannelMixerSettings channelMixer;
-            public ShadowsMidtonesHighlightsSettings shadowsMidtonesHighlights;
+            public LutInputs inputs;
             public int colorLUTResolution;
             public TextureHandle colorLUT;
 
             void ConfigureColorAdjustments(CommandBuffer buffer)
             {
-                ColorAdjustmentsSettings ca = colorAdjustments;
+                ColorAdjustmentsSettings ca = inputs.colorAdjustments;
                 buffer.SetGlobalVector(colorAdjustmentsId, new Vector4(
                     Mathf.Pow(2f, ca.postExposure),
                     ca.contrast * 0.01f + 1f,
@@ -217,14 +237,14 @@ namespace TaoTie.RenderPipelines
 
             void ConfigureWhiteBalance(CommandBuffer buffer)
             {
-                WhiteBalanceSettings wb = whiteBalance;
+                WhiteBalanceSettings wb = inputs.whiteBalance;
                 buffer.SetGlobalVector(whiteBalanceId,
                     ColorUtils.ColorBalanceToLMSCoeffs(wb.temperature, wb.tint));
             }
 
             void ConfigureSplitToning(CommandBuffer buffer)
             {
-                SplitToningSettings st = splitToning;
+                SplitToningSettings st = inputs.splitToning;
                 Color splitColor = st.shadows;
                 splitColor.a = st.balance * 0.01f;
                 buffer.SetGlobalColor(splitToningShadowsId, splitColor);
@@ -233,7 +253,7 @@ namespace TaoTie.RenderPipelines
 
             void ConfigureChannelMixer(CommandBuffer buffer)
             {
-                ChannelMixerSettings cm = channelMixer;
+                ChannelMixerSettings cm = inputs.channelMixer;
                 buffer.SetGlobalVector(channelMixerRedId, cm.red);
                 buffer.SetGlobalVector(channelMixerGreenId, cm.green);
                 buffer.SetGlobalVector(channelMixerBlueId, cm.blue);
@@ -241,7 +261,7 @@ namespace TaoTie.RenderPipelines
 
             void ConfigureShadowsMidtonesHighlights(CommandBuffer buffer)
             {
-                ShadowsMidtonesHighlightsSettings smh = shadowsMidtonesHighlights;
+                ShadowsMidtonesHighlightsSettings smh = inputs.shadowsMidtonesHighlights;
                 buffer.SetGlobalColor(smhShadowsId, smh.shadows.linear);
                 buffer.SetGlobalColor(smhMidtonesId, smh.midtones.linear);
                 buffer.SetGlobalColor(smhHighlightsId, smh.highlights.linear);
@@ -255,26 +275,25 @@ namespace TaoTie.RenderPipelines
             public void Render(RenderGraphContext context)
             {
                 CommandBuffer buffer = context.cmd;
-                ConfigureColorAdjustments(buffer);
-                ConfigureWhiteBalance(buffer);
-                ConfigureSplitToning(buffer);
-                ConfigureChannelMixer(buffer);
-                ConfigureShadowsMidtonesHighlights(buffer);
-
-                int lutHeight = colorLUTResolution;
-                int lutWidth = lutHeight * lutHeight;
-                buffer.SetGlobalVector(colorGradingLUTParametersId, new Vector4(
-                    lutHeight,
-                    0.5f / lutWidth, 0.5f / lutHeight,
-                    lutHeight / (lutHeight - 1f)));
-
-                ToneMappingSettings.Mode mode = toneMapping.mode;
-                int passIndex = stack.GetPassIndex(colorGradingPassNames[(int) mode]);
-                buffer.SetGlobalFloat(colorGradingLUTInLogId,
-                    stack.BufferSettings.allowHDR && mode != ToneMappingSettings.Mode.None ? 1f : 0f);
-                stack.Draw(buffer, colorLUT, passIndex);
-                buffer.SetGlobalVector(colorGradingLUTParametersId,
-                    new Vector4(1f / lutWidth, 1f / lutHeight, lutHeight - 1f));
+                int n = colorLUTResolution;
+                var cache = stack.ColorLut;
+                var material = stack.Settings.Material;
+                buffer.SetGlobalFloat(colorGradingLUTInLogId, inputs.logSpace);
+                if (!cache.valid || cache.material != material || !cache.previous.SameAs(inputs))
+                {
+                    ConfigureColorAdjustments(buffer);
+                    ConfigureWhiteBalance(buffer);
+                    ConfigureSplitToning(buffer);
+                    ConfigureChannelMixer(buffer);
+                    ConfigureShadowsMidtonesHighlights(buffer);
+                    buffer.SetGlobalVector(colorGradingLUTParametersId,
+                        new Vector4(n, 0.5f / (n * n), 0.5f / n, n / (n - 1f)));
+                    stack.Draw(buffer, colorLUT, stack.GetPassIndex(requiredPasses[(int)inputs.toneMapping.mode]));
+                    cache.previous = inputs;
+                    cache.material = material;
+                    cache.valid = material != null;
+                }
+                buffer.SetGlobalVector(colorGradingLUTParametersId, new Vector4(1f / (n * n), 1f / n, n - 1f));
                 buffer.SetGlobalTexture(colorGradingLUTId, colorLUT);
             }
         }

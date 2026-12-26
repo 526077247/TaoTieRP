@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Film Grain" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/FilmGrain.hlsl"
-            #pragma vertex GrainPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment GrainFragment
             ENDHLSL
         }

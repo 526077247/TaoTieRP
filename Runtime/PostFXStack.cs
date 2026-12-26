@@ -32,6 +32,7 @@ namespace TaoTie.RenderPipelines
         public PostFXSettings Settings { get; set; }
 
         public int ColorLUTResolution { get; set; }
+        internal readonly ColorGradingEffect.LutCache ColorLut = new();
 
         /// <summary>Deferred path GBuffer normal texture (valid only when UseGBufferNormals is true).</summary>
         public TextureHandle GBufferNormalMS { get; set; }

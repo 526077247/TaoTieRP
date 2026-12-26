@@ -39,7 +39,7 @@ namespace TaoTie.RenderPipelines
         Matrix4x4 prevViewProj;
         Matrix4x4 cameraView;
         Matrix4x4 cameraProj;
-        GraphicsFormat colorFormat;
+        bool copyHistory;
 
         void Render(RenderGraphContext context)
         {
@@ -79,8 +79,8 @@ namespace TaoTie.RenderPipelines
             // Use Blit instead of CopyTexture to avoid D3D11 format group mismatch
             cmd.Blit(tempResult, colorAttachment);
 
-            // Copy result to history for next frame
-            cmd.Blit(tempResult, historyOutput);
+            // The compatibility overload has only one history target.
+            if (copyHistory) cmd.Blit(tempResult, historyOutput);
 
             context.renderContext.ExecuteCommandBuffer(cmd);
             cmd.Clear();
@@ -97,7 +97,7 @@ namespace TaoTie.RenderPipelines
             Matrix4x4 inverseNonJitteredViewProj,
             Matrix4x4 prevViewProj,
             Camera camera,
-            bool useHDR)
+            bool useHDR, TextureHandle nextHistory = default)
         {
             using RenderGraphBuilder builder = renderGraph.AddRenderPass(
                 sampler.name, out TAAResolvePass pass, sampler);
@@ -106,25 +106,27 @@ namespace TaoTie.RenderPipelines
                 ? textures.resolvedColorAttachment
                 : textures.colorAttachment;
 
-            pass.colorFormat = useHDR &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
-
             pass.currentColor = builder.ReadTexture(sourceColor);
             pass.historyColor = builder.ReadTexture(historyTexture);
             pass.depthTexture = builder.ReadTexture(textures.depthCopy.IsValid()
                 ? textures.depthCopy
                 : textures.depthAttachment);
             pass.colorAttachment = builder.WriteTexture(textures.colorAttachment);
-            pass.historyOutput = builder.WriteTexture(historyTexture);
-
-            var desc = new TextureDesc(bufferSize.x, bufferSize.y)
+            pass.copyHistory = !nextHistory.IsValid();
+            if (pass.copyHistory)
             {
-                colorFormat = pass.colorFormat,
-                name = "TAA Temp Result"
-            };
-            pass.tempResult = builder.WriteTexture(renderGraph.CreateTexture(desc));
+                pass.historyOutput = builder.WriteTexture(historyTexture);
+                pass.tempResult = builder.WriteTexture(renderGraph.CreateTexture(
+                    new TextureDesc(bufferSize.x, bufferSize.y)
+                    {
+                        colorFormat = PostFXEffect.ColorFormatFor(useHDR), name = "TAA Temp Result"
+                    }));
+            }
+            else
+            {
+                // Write next frame's history directly. Lens flares and PostFX only touch the camera copy.
+                pass.tempResult = builder.WriteTexture(nextHistory);
+            }
 
             pass.bufferSize = bufferSize;
             pass.frameInfluence = frameInfluence;

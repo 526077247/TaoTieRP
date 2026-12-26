@@ -9,102 +9,16 @@
 #include "Lighting.hlsl"
 #include "GBuffer.hlsl"
 
-struct Attributes {
-	float3 positionOS : POSITION;
-	float3 normalOS : NORMAL;
-	float4 tangentOS : TANGENT;
-	float2 baseUV : TEXCOORD0;
-	GI_ATTRIBUTE_DATA
-	UNITY_VERTEX_INPUT_INSTANCE_ID
-};
+#define TAOTIE_LIT_FORWARD
+#include "LitSurface.hlsl"
 
-struct Varyings {
-	float4 positionCS_SS : SV_POSITION;
-	float3 positionWS : VAR_POSITION;
-	float3 normalWS : VAR_NORMAL;
-	#if defined(_NORMAL_MAP)
-		float4 tangentWS : VAR_TANGENT;
-	#endif
-	float2 baseUV : VAR_BASE_UV;
-	#if defined(_DETAIL_MAP)
-		float2 detailUV : VAR_DETAIL_UV;
-	#endif
-	GI_VARYINGS_DATA
-	float3 vertexLighting : VAR_VERTEX_LIGHTING;
-	UNITY_VERTEX_INPUT_INSTANCE_ID
-};
-
-Varyings LitPassVertex (Attributes input) {
-	Varyings output;
-	UNITY_SETUP_INSTANCE_ID(input);
-	UNITY_TRANSFER_INSTANCE_ID(input, output);
-	TRANSFER_GI_DATA(input, output);
-	output.positionWS = TransformObjectToWorld(input.positionOS);
-	output.positionCS_SS = TransformWorldToHClip(output.positionWS);
-	output.normalWS = TransformObjectToWorldNormal(input.normalOS);
-	#if defined(_NORMAL_MAP)
-		output.tangentWS = float4(
-			TransformObjectToWorldDir(input.tangentOS.xyz), input.tangentOS.w
-		);
-	#endif
-	output.baseUV = TransformBaseUV(input.baseUV);
-	#if defined(_DETAIL_MAP)
-		output.detailUV = TransformDetailUV(input.baseUV);
-	#endif
-	output.vertexLighting = GetVertexLighting(output.positionWS, output.normalWS);
-	return output;
-}
+Varyings LitPassVertex(Attributes input) { return BuildLitVertex(input); }
 
 float4 LitPassFragment (Varyings input) : SV_TARGET {
 	UNITY_SETUP_INSTANCE_ID(input);
-	InputConfig config = GetInputConfig(input.positionCS_SS, input.baseUV);
-	ClipLOD(config.fragment, unity_LODFade.x);
-	
-	#if defined(_MASK_MAP)
-		config.useMask = true;
-	#endif
-	#if defined(_DETAIL_MAP)
-		config.detailUV = input.detailUV;
-		config.useDetail = true;
-	#endif
-	
-	float4 base = GetBase(config);
-	#if defined(_CLIPPING)
-		clip(base.a - GetCutoff(config));
-	#endif
-	ClipByScreenMask(config.fragment);
-
-	Surface surface;
-	surface.position = input.positionWS;
-	surface.screenUV = config.fragment.screenUV;
-	#if defined(_NORMAL_MAP)
-		surface.normal = NormalTangentToWorld(
-			GetNormalTS(config), input.normalWS, input.tangentWS
-		);
-	#else
-		surface.normal = normalize(input.normalWS);
-	#endif
-	surface.interpolatedNormal = surface.normal;
-	surface.viewDirection = normalize(_WorldSpaceCameraPos - input.positionWS);
-	surface.depth = -TransformWorldToView(input.positionWS).z;
-	surface.color = base.rgb;
-	#if UNITY_COLORSPACE_GAMMA
-		surface.color = SRGBToLinear(surface.color);
-	#endif
-	surface.alpha = base.a;
-	surface.metallic = GetMetallic(config);
-	surface.occlusion = GetOcclusion(config);
-	#if defined(_SSAO_ENABLED)
-		surface.occlusion *= SAMPLE_TEXTURE2D(_ScreenSpaceOcclusionTexture,
-			sampler_ScreenSpaceOcclusionTexture, config.fragment.screenUV).r;
-	#endif
-	surface.smoothness = GetSmoothness(config);
-	surface.fresnelStrength = GetFresnel(config);
-	surface.dither = InterleavedGradientNoise(config.fragment.positionSS, 0);
-	#ifndef SHADER_API_GLES
-	surface.renderingLayerMask = asuint(unity_RenderingLayer.x);
-	#endif
-	surface.receiveShadows = INPUT_PROP(_ReceiveShadows) > 0.5;
+	InputConfig config;
+	float4 base;
+	Surface surface = BuildLitSurface(input, config, base);
 	#if defined(_PREMULTIPLY_ALPHA)
 		BRDF brdf = GetBRDF(surface, true);
 	#else

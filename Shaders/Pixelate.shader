@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Pixelate" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/Pixelate.hlsl"
-            #pragma vertex PixelatePassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment PixelateFragment
             ENDHLSL
         }

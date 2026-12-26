@@ -5,39 +5,25 @@ using Unity.Mathematics;
 
 namespace TaoTie.RenderPipelines
 {
+    // Assign each row to a single worker. Overlapping lights can never race on a word.
     [BurstCompile]
     struct TileCullJob : IJobParallelFor
     {
-        [ReadOnly] public NativeArray<float4> lightBounds;
-        public int2 tileCount;
-        public int dataStride;
-        public float2 screenUVToTileCoords;
-        public int wordsPerTile;
+        [ReadOnly] public NativeArray<int4> bounds;
+        public int lightCount, stride, wordsPerTile;
+        [NativeDisableParallelForRestriction] public NativeArray<uint> masks;
 
-        [NativeDisableParallelForRestriction]
-        public NativeArray<uint> tileBitmask;
-
-        public void Execute(int lightIdx)
+        public void Execute(int y)
         {
-            float4 b = lightBounds[lightIdx];
-
-            int minTx = math.max(0, (int)math.ceil(b.x * screenUVToTileCoords.x) - 1);
-            int maxTx = math.min(tileCount.x - 1, (int)math.floor(b.z * screenUVToTileCoords.x));
-            int minTy = math.max(0, (int)math.ceil(b.y * screenUVToTileCoords.y) - 1);
-            int maxTy = math.min(tileCount.y - 1, (int)math.floor(b.w * screenUVToTileCoords.y));
-
-            int wordIdx = lightIdx / 32;
-            int bitIdx = lightIdx % 32;
-            uint bitMask = 1u << bitIdx;
-
-            for (int ty = minTy; ty <= maxTy; ty++)
+            int start = y * stride * wordsPerTile;
+            for (int j = 0; j < stride * wordsPerTile; j++) masks[start + j] = 0;
+            for (int i = 0; i < lightCount; i++)
             {
-                for (int tx = minTx; tx <= maxTx; tx++)
-                {
-                    int linearIdx = ty * dataStride + tx;
-                    int baseOffset = linearIdx * wordsPerTile;
-                    tileBitmask[baseOffset + wordIdx] |= bitMask;
-                }
+                int4 b = bounds[i];
+                if (y < b.y || y > b.w) continue;
+                uint bit = 1u << (i & 31);
+                int offset = start + (i >> 5);
+                for (int x = b.x; x <= b.z; x++) masks[offset + x * wordsPerTile] |= bit;
             }
         }
     }

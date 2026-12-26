@@ -60,14 +60,7 @@ namespace TaoTie.RenderPipelines
                 new RendererListDesc(shaderTagIDs, cullingResults, camera)
                 {
                     sortingCriteria = SortingCriteria.CommonOpaque,
-                    rendererConfiguration =
-                        PerObjectData.ReflectionProbes |
-                        PerObjectData.Lightmaps |
-                        PerObjectData.ShadowMask |
-                        PerObjectData.LightProbe |
-                        PerObjectData.OcclusionProbe |
-                        PerObjectData.LightProbeProxyVolume |
-                        PerObjectData.OcclusionProbeProxyVolume,
+                    rendererConfiguration = GeometryPass.ObjectData,
                     renderQueueRange = RenderQueueRange.opaque,
                     renderingLayerMask = (uint)renderingLayerMask
                 }));

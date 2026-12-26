@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Experimental.Rendering.RenderGraphModule;
 using UnityEngine.Rendering;
@@ -18,8 +17,6 @@ namespace TaoTie.RenderPipelines
             mbPreviousVPID = Shader.PropertyToID("_MBPreviousVP"),
             cameraDepthTextureID = Shader.PropertyToID("_CameraDepthTexture");
 
-        static Material mbMaterial;
-
         [HideInInspector] public Shader mbShader;
 
         [System.Serializable]
@@ -33,7 +30,6 @@ namespace TaoTie.RenderPipelines
 
         public override string DisplayName => "Motion Blur";
         public override string ShaderName => "Hidden/TaoTie RP/Motion Blur";
-        public override IReadOnlyList<string> RequiredPassNames => System.Array.Empty<string>();
 
         public override void EnsureShaderReference()
         {
@@ -55,7 +51,7 @@ namespace TaoTie.RenderPipelines
 
             if (!IsEnabled || settings.intensity <= 0f) return source;
 
-            EnsureMaterial();
+            var mbMaterial = GetMaterial(mbShader);
             if (mbMaterial == null) return source;
 
             Camera camera = stack.Camera;
@@ -85,10 +81,7 @@ namespace TaoTie.RenderPipelines
                 ? textures.depthCopy
                 : textures.depthAttachment;
 
-            GraphicsFormat colorFormat = stack.UseHDR &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
+            GraphicsFormat colorFormat = ColorFormatFor(stack.UseHDR);
 
             using RenderGraphBuilder builder = renderGraph.AddRenderPass(
                 sampler.name, out MBRenderPass pass, sampler);
@@ -96,6 +89,7 @@ namespace TaoTie.RenderPipelines
             TextureHandle colorSource = source.IsValid() ? source : textures.colorAttachment;
             pass.source = builder.ReadTexture(colorSource);
             pass.depthTexture = builder.ReadTexture(depthTex);
+            pass.material = mbMaterial;
             pass.camera = camera;
             pass.bufferSize = stack.BufferSize;
             pass.intensity = settings.intensity;
@@ -120,55 +114,11 @@ namespace TaoTie.RenderPipelines
             return pass.resultTexture;
         }
 
-        static Shader cachedShader;
-        static bool disposedRegistered;
-
-        void EnsureMaterial()
-        {
-            Shader shader = mbShader;
-            if (shader == null)
-            {
-                if (cachedShader == null)
-                    cachedShader = Shader.Find(ShaderName);
-                shader = cachedShader;
-            }
-            else
-            {
-                cachedShader = shader;
-            }
-            if (shader == null)
-            {
-                mbMaterial = null;
-                return;
-            }
-            if (mbMaterial == null || mbMaterial.shader != shader)
-            {
-                if (mbMaterial != null) CoreUtils.Destroy(mbMaterial);
-                mbMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            }
-            if (!disposedRegistered)
-            {
-                disposedRegistered = true;
-                RegisterDispose(Dispose);
-            }
-        }
-
-        protected override void DisposeInternal() => Dispose();
-
-        static void Dispose()
-        {
-            if (mbMaterial != null)
-            {
-                CoreUtils.Destroy(mbMaterial);
-                mbMaterial = null;
-            }
-            disposedRegistered = false;
-        }
-
         class MBRenderPass
         {
             public TextureHandle source;
             public TextureHandle depthTexture;
+            public Material material;
             public Camera camera;
             public Vector2Int bufferSize;
             public float intensity;
@@ -191,7 +141,7 @@ namespace TaoTie.RenderPipelines
                     RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
                 cmd.SetViewport(new Rect(0, 0, bufferSize.x, bufferSize.y));
                 cmd.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
-                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, mbMaterial, 0, 0);
+                cmd.DrawMesh(CameraRendererCopier.FullscreenMesh, Matrix4x4.identity, material, 0, 0);
                 cmd.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
 
                 context.renderContext.ExecuteCommandBuffer(cmd);

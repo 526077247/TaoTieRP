@@ -1,8 +1,14 @@
 # TaoTie RP
 
-A custom Unity Scriptable Render Pipeline (SRP) built on the Render Graph API, featuring Forward and Deferred rendering paths, Forward+ tile-based light culling with bitmask + ZBin depth culling, per-vertex lighting via Light.renderMode (ForcePixel/Auto/ForceVertex), cascaded shadow maps, light cookies, and a modular post-processing stack.
+**English** · [简体中文](README.zh-CN.md)
+
+TaoTie RP is a Unity Scriptable Render Pipeline built on Render Graph. It supports Forward and Deferred rendering, Forward+ light culling, cascaded shadows, light cookies and a modular post-processing stack.
+
+[Getting started](#getting-started) · [SMAA build settings](#including-smaa-in-a-build)
 
 ## Requirements
+
+[简体中文 ↗](README.zh-CN.md#requirements)
 
 - Unity 2022.3.x or later
 - Render Pipelines Core 14.0.10+
@@ -11,13 +17,19 @@ A custom Unity Scriptable Render Pipeline (SRP) built on the Render Graph API, f
 
 ## License
 
+[简体中文 ↗](README.zh-CN.md#license)
+
 [MIT](LICENSE)
 
 ---
 
 ## Features
 
+[简体中文 ↗](README.zh-CN.md#features)
+
 ### Rendering Paths
+
+[简体中文 ↗](README.zh-CN.md#rendering-paths)
 
 | Setting | Condition | Native | WebGL2 | WebGL1 |
 |---------|-----------|:------:|:------:|:------:|
@@ -29,16 +41,20 @@ A custom Unity Scriptable Render Pipeline (SRP) built on the Render Graph API, f
 
 #### Opaque Queue
 
+[简体中文 ↗](README.zh-CN.md#opaque-queue)
+
 | Path | Forward+ | Shader LightMode | Lighting Method | Native | WebGL2 | WebGL1 |
 |------|----------|-----------------|-----------------|:------:|:------:|:------:|
 | Forward | Off | `CustomLit` | Per-pixel up to `maxOtherLights`; excess Auto lights demoted to per-vertex | ✅ | ✅ | ✅ (capped at 8) |
 | Forward | On | `CustomLit` + `_TAOTIE_FORWARD_PLUS` | Per-pixel, bitmask + ZBin tile-culled; excess Auto lights demoted to per-vertex | ✅ (ComputeBuffer) | ✅ (Texture2D fallback) | ❌ (FP disabled → Off) |
-| Deferred | Off | `DeferredGBuffer` | GBuffer MRT → fullscreen lighting (all lights per-pixel, no limit, no vertex lights) | ✅ | ❌ (no deferred) | ❌ |
+| Deferred | Off | `DeferredGBuffer` | GBuffer MRT → fullscreen lighting (per-pixel up to the platform array capacity, no vertex lights) | ✅ | ❌ (no deferred) | ❌ |
 | Deferred | On | `DeferredGBuffer` | GBuffer MRT → fullscreen lighting with bitmask + ZBin tile culling (all lights per-pixel) | ✅ | ❌ | ❌ |
 
 > In Deferred path, opaque geometry writes to GBuffer textures via `DeferredGBuffer` shader pass. Lighting is computed in a separate fullscreen `DeferredLightingPass`. When Forward+ is enabled, the `DeferredLightingPass` also uses bitmask + ZBin tile-culled light iteration via `LIGHT_LOOP_BEGIN`/`LIGHT_LOOP_END` macros — the same tile data computed by `ForwardPlusCullPass` is reused.
 
 #### Transparent Queue
+
+[简体中文 ↗](README.zh-CN.md#transparent-queue)
 
 | Path | Forward+ | Shader LightMode | Lighting Method | Native | WebGL2 | WebGL1 |
 |------|----------|-----------------|-----------------|:------:|:------:|:------:|
@@ -50,6 +66,10 @@ A custom Unity Scriptable Render Pipeline (SRP) built on the Render Graph API, f
 > Transparent objects are always rendered with the forward path (`CustomLit` shader tag), regardless of whether the pipeline is set to Forward or Deferred. When `forwardPlus` is not `Off`, transparent objects also benefit from Forward+ bitmask + ZBin tile-based light culling. On WebGL1 (GLES2), Forward+ is disabled and the maximum other light count is capped at 8 due to CBUFFER/array size limitations.
 
 #### Full Pass Sequences
+
+[简体中文 ↗](README.zh-CN.md#full-pass-sequences)
+
+Forward and Deferred share the rendering stages after opaque lighting. With MSAA enabled, the renderer resolves before transparency only when the camera requests an opaque color texture. Native builds resolve directly into that texture. WebGL uses a separate copy. The final resolve runs after transparent geometry.
 
 **Forward path:**
 ```
@@ -73,6 +93,8 @@ LightingPass → SetupPass → [DepthPrePass] → [ScreenSpaceShadowsPass] → [
 
 ### Render Direct To Screen
 
+[简体中文 ↗](README.zh-CN.md#render-direct-to-screen)
+
 A per-camera `RenderingMode` option on `TaoTieRenderPipelineCamera`. When set to `RenderDirectToScreen`, the camera renders geometry directly to the CameraTarget (backbuffer) without allocating temporary render textures or going through `SetupPass` / `FinalPass` / `LightingPass`. This is the most lightweight rendering path, suitable for UI overlay cameras and simple 3D overlay cameras.
 
 **RenderDirectToScreen path:**
@@ -94,19 +116,25 @@ Cull → SetupCameraProperties → DrawRenderers(opaque + transparent) directly 
 
 ### Forward+ Tile-Based Light Culling
 
-- **Bitmask tile data** — Each tile stores a fixed-size uint32 bitmask (1 word for 32 lights). On non-GLES platforms, `firstbitlow` iterates only set bits; GLES3/WebGL2 uses 32-bit for-loop fallback
+[简体中文 ↗](README.zh-CN.md#forward-tile-based-light-culling)
+
+- **Bitmask tile data** uses one uint per 32 lights. Native structured buffers use the active word count. Texture-backed platforms use a fixed row layout. Lighting visits lights in ascending bit order.
 - **ZBin depth culling** — Lights are binned by camera-space depth into `zBinCount` (default 32, configurable 8–64) depth slices. In the pixel shader, the tile bitmask is ANDed with the ZBin bitmask for the current pixel's depth, reducing per-pixel light iterations
-- **2.5D tile depth culling** — When DepthPrePass is active (Forced mode, or in Forward path when SSAO/TAA/MSAA depth priming is active), the compute shader samples the depth texture at each tile's center and skips lights whose Z range doesn't overlap the tile's depth. When DepthPrePass is not running, Forward+ falls back to pure 2D tile culling (ZBin still applies in pixel shader)
-- **Light priority selection** — When visible lights exceed the platform limit (8 on GLES2, 32 on other platforms), lights are scored by `brightness × screenArea / distSqr` and the top `max` are selected via partial selection sort. Static arrays avoid per-frame allocation
+- **2.5D tile depth culling** — When DepthPrePass is active, the compute shader samples the depth texture at each tile's center and skips lights whose Z range doesn't overlap the tile's depth. When DepthPrePass is not running, Forward+ falls back to pure 2D tile culling (ZBin still applies in pixel shader)
+- **Light priority selection** — When visible lights exceed the platform limit (8 on GLES2, 32 on GLES3, 256 on native non-GLES backends), lights are scored by `brightness × screenArea / distSqr` and the top `max` are selected via partial selection sort. Static arrays avoid per-frame allocation
 - **Compile-time platform branching** — Tile/ZBin data path and light loop iteration are selected via `SHADER_API` macros (non-GLES → StructuredBuffer + `firstbitlow`; GLES3 → Texture2D + for-loop), no runtime keyword variant needed
 - **Hysteresis threshold** — Auto mode enables Forward+ when lights > 16, disables when lights < 8, preventing variant thrashing near the threshold
-- **GPU compute culling** — ComputeShader (`ForwardPlusCulling.compute`) with `groupshared` memory for collaborative light bounds loading, `[numthreads(8,8,1)]` dispatch. Burst-compiled CPU Job (`TileCullJob.cs`) fallback for WebGL/GLES3
+- **GPU compute culling** clears the compact tile buffer on the GPU. Each 8×8 thread group works on one light rectangle. The Burst fallback owns whole rows and completes just before upload.
 - **Deferred integration** — When Forward+ is enabled, the Deferred lighting pass also uses bitmask + ZBin tile-culled light iteration via `LIGHT_LOOP_BEGIN`/`LIGHT_LOOP_END` macros
 - `LIGHT_LOOP_BEGIN` / `LIGHT_LOOP_END` macros abstract the Other Light iteration so `GetLighting()` stays clean across Forward+, GLES2, and plain Forward paths
-- Supports up to 4 directional lights and 32 point/spot lights (8 on GLES2)
+- The light arrays hold 4 directional lights and up to 256 other lights on native non-GLES backends, 32 on GLES3 and 8 on GLES2.
 - Tile/ZBin data path and light loop determined by compile-time `SHADER_API` macros (no runtime keyword variant)
 
 ### Shadows
+
+[简体中文 ↗](README.zh-CN.md#shadows)
+
+Optional static point and spot atlas reuse is controlled by `Shadows.StaticCasterRevision`. The default is real-time rendering. Supply a camera-specific revision only for a verified static caster set, and return null for dynamic scenes. Update the revision whenever visibility, animation, materials, vertex displacement, LOD or geometry can change. Camera and light transforms, shadow settings and atlas size are checked independently. Directional shadows remain real-time.
 
 - Directional cascaded shadows (1–4 cascades, cascade fade, soft blend)
 - Spot light shadows
@@ -120,6 +148,8 @@ Cull → SetupCameraProperties → DrawRenderers(opaque + transparent) directly 
 
 ### SSAO (Screen Space Ambient Occlusion)
 
+[简体中文 ↗](README.zh-CN.md#ssao-screen-space-ambient-occlusion)
+
 - Alchemy/Horizon-based AO algorithm with depth-reconstructed normals
 - 3 quality presets: Low (4 samples), Medium (8 samples), High (12 samples)
 - Bilateral blur (horizontal + vertical, 5-tap each)
@@ -130,9 +160,15 @@ Cull → SetupCameraProperties → DrawRenderers(opaque + transparent) directly 
 
 ### Post-Processing
 
+[简体中文 ↗](README.zh-CN.md#post-processing)
+
 The post-processing stack uses a modular effect architecture with **Unity Volume system integration**. All post-processing parameters are controlled by `VolumeComponent` overrides in the scene.
 
+The renderer reuses the color grading LUT while its inputs remain unchanged. Simple fullscreen effects share pass setup and material management. The effect list still controls execution order.
+
 #### Volume System
+
+[简体中文 ↗](README.zh-CN.md#volume-system)
 
 Each post-processing effect has a corresponding `VolumeComponent` subclass in `Runtime/PostFX/Volume/`. These appear in the Volume Profile Inspector under **Add Override → TaoTie RP**. At runtime, effects read their parameters from the active `VolumeStack` via `PostFXStack.GetActiveVolume<T>()`.
 
@@ -144,6 +180,8 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
 - Shader stripping information
 
 #### Built-in Effects
+
+[简体中文 ↗](README.zh-CN.md#built-in-effects)
 
 | Effect | Description | Shader |
 |--------|-------------|--------|
@@ -167,6 +205,8 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
 
 ### Anti-Aliasing
 
+[简体中文 ↗](README.zh-CN.md#anti-aliasing)
+
 **High-Quality AA** (pipeline-level, mutually exclusive):
 
 | Mode | Description | Forward | Deferred | WebGL1 |
@@ -181,12 +221,30 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
 | **FXAA** | Fast approximate anti-aliasing (NVIDIA FXAA 3.11 console variant) |
 | **SMAA** | Subpixel Morphological Anti-Aliasing (full 3-pass with precomputed lookup textures). Stripped on WebGL1 builds (`SMAA_DISABLED`); when SMAA is selected but stripped, automatically falls back to FXAA |
 
-- SMAA stripping controlled by `stripSMAAWhenUnused` toggle (reduces build size by ~180KB); when SMAA is stripped but selected, falls back to FXAA automatically
+#### Including SMAA in a build
+
+[简体中文 ↗](README.zh-CN.md#including-smaa-in-a-build)
+
+Use the SMAA build checkbox in the pipeline asset's camera buffer settings. The build checks the default pipeline in **Graphics** and every pipeline assigned in **Quality**.
+
+| Intended behavior | Configuration on supported targets |
+|---|---|
+| Start with SMAA | Select SMAA as the post-process AA mode. The Inspector automatically checks and locks the checkbox. |
+| Switch to SMAA at runtime | Select another AA mode and check the box on each pipeline that needs SMAA. |
+| Exclude SMAA | Select another AA mode and clear the box on every referenced pipeline. |
+
+WebGL 1 always strips SMAA and falls back to FXAA when SMAA is selected. On other targets, a single pipeline that needs SMAA keeps the shared shader passes in the build.
+
+The build callback updates and saves each pipeline asset's hidden reference to [SMAA.bytes](Runtime/SMAA.bytes). This file contains 176 KiB of raw search and area data. Keep it outside `Resources` and `StreamingAssets` so Unity can omit it. For scripts that edit assets, the serialized field `stripSMAAWhenUnused` is the inverse of the checkbox.
+
+To verify exclusion, check that the build report omits `SMAA.bytes` and the shader log shows zero variants for Edge Detection, Blend Weight and Neighborhood Blending. See the [regression checks](Tests~/README.md) for build commands.
 - Per-camera control: `allowHighQualityAA` and `allowPostProcessAA`
 
 ### Lighting
 
-- **Per-Vertex Lighting** — Lights with `Light.renderMode` set to **Not Important (ForceVertex)** are computed per-vertex (simplified: no shadows, no cookies, Lambert diffuse only). Lights set to **Important (ForcePixel)** are always per-pixel. **Auto** lights are per-pixel up to the pixel light limit, then demoted to per-vertex. `maxOtherLights` controls the per-pixel light limit in Forward (non-Forward+) path. Deferred ignores render mode — all lights are per-pixel with no limit. The shader reads vertex lights from the same `_OtherLight*` arrays: indices `[0.._OtherLightCount-1]` are per-pixel, `[_OtherLightCount.._VertexLightCount-1]` are per-vertex.
+[简体中文 ↗](README.zh-CN.md#lighting)
+
+- **Per-Vertex Lighting** — Lights with `Light.renderMode` set to **Not Important (ForceVertex)** are computed per-vertex (simplified: no shadows, no cookies, Lambert diffuse only). Lights set to **Important (ForcePixel)** are always per-pixel. **Auto** lights are per-pixel up to the pixel light limit, then demoted to per-vertex. `maxOtherLights` controls the per-pixel light limit in Forward (non-Forward+) path. Deferred uses per-pixel lighting up to the platform array capacity and ignores render mode. The shader reads vertex lights from the same `_OtherLight*` arrays: indices `[0.._OtherLightCount-1]` are per-pixel, `[_OtherLightCount.._VertexLightCount-1]` are per-vertex.
 
   | Render Mode | Behavior |
   |-------------|----------|
@@ -203,7 +261,7 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
   - On GLES2/GLES3/WebGL2, cookie textures are disabled to stay within the 16-sampler limit.
   - When no cookie is assigned, a 1×1 white texture is bound.
 - Light probe interpolation and Light Probe Proxy Volumes (LPPV)
-- Reflection probes
+- Reflection probes. Deferred evaluates indirect lighting during the G-buffer draw so each object uses its own probes and material Fresnel. The fullscreen pass adds direct lighting at the internal render resolution.
 - **Rendering Layer Mask** — Per-light `renderingLayerMask` (set in the Light Inspector) controls which rendering layers each light affects. Per-camera `maskLights` + `renderingLayerMask` filters which lights are visible to a camera. The shader `RenderingLayersOverlap()` function performs a bitwise AND between the surface's `renderingLayerMask` (from `unity_RenderingLayer`) and the light's `renderingLayerMask` to determine overlap.
   - **Forward path**: Surface reads `renderingLayerMask` from `unity_RenderingLayer` per-pixel; light mask is packed in `_DirectionalLightDirectionsAndMasks[index].w` / `_OtherLightDirectionsAndMasks[index].w` via `(float)` value cast.
   - **Deferred path**: `DeferredGBufferPass` packs `renderingLayerMask` into the emission GBuffer's alpha channel (RT2.a, format `R32G32B32A32_SFloat` for full float32 precision). `DeferredLightingPass` reads it back from the GBuffer texture.
@@ -212,6 +270,8 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
   - This parameter has no effect in WebGL1❌
 
 ### Other Features
+
+[简体中文 ↗](README.zh-CN.md#other-features)
 
 - **GPU Instancing** — `MeshBall` example demonstrates 1023-instance GPU instancing
 - **LOD Cross-Fade** — `LOD_FADE_CROSSFADE` support
@@ -223,7 +283,7 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
 - **Bicubic Rescaling** — Off / Up-only / Up-and-down
 - **Per-Camera Final Blend Mode** — Configurable source/destination blend mode
 - **Lens Flare (SRP)** — Data-driven lens flare system powered by LensFlareCommonSRP (Image/Circle/Polygon shapes, occlusion, light attenuation)
-- **WebGL/Mobile Compatibility** — Tile/ZBin data path and light loop selected via compile-time `SHADER_API` macros (non-GLES → Compute+StructuredBuffer+`firstbitlow`; GLES3 → Job+Texture2D+for-loop); GLES2/GLES3 use bare globals (no CBUFFER); no deferred on WebGL; 8 light cap on GLES2, 32 on other platforms; per-vertex lighting not supported in Deferred path
+- **WebGL/Mobile Compatibility** — Tile/ZBin data path and light loop selected via compile-time `SHADER_API` macros (non-GLES → Compute+StructuredBuffer+`firstbitlow`; GLES3 → Job+Texture2D+for-loop); GLES2/GLES3 use bare globals (no CBUFFER); no deferred on WebGL; local light arrays hold 8 lights on GLES2, 32 on GLES3 and 256 on other backends; per-vertex lighting not supported in Deferred path
 - **Debug Tools** — Rendering Debugger panels accessible via **Window → Analysis → Rendering Debugger**:
   - **Forward+ Debugger** — Visualizes tile light counts as a heat map overlay
   - **Depth Debugger** — Visualizes depth buffer (Linear Eye / Linear 01 / Raw), split-screen mode, adjustable opacity
@@ -231,12 +291,14 @@ Each post-processing effect has a corresponding `VolumeComponent` subclass in `R
 
 ### Shader Stripping
 
-Automatic stripping of unused shader variants based on build target and GraphicsAPIs:
+[简体中文 ↗](README.zh-CN.md#shader-stripping)
+
+The build evaluates the target graphics APIs and combines feature requirements across the default pipeline and all quality levels. It also scans PostFX settings assets for camera overrides.
 
 - Debugger shaders and Meta passes always stripped
 - ShadowCaster pass stripped when `directional.maxLightCount == 0`; `_SHADOW_MASK` keyword stripped when shadows disabled
 - Lens Flare shader stripped when no `LensFlareDataSRP` assets exist in the project
-- SMAA passes stripped when not selected; SMAA always stripped on WebGL1 builds (detected via `PlayerSettings.GetGraphicsAPIs` — no OpenGLES3 = WebGL1)
+- SMAA passes follow the same build decision as the lookup tables. WebGL1 strips both.
 - `_TAOTIE_FORWARD_PLUS` keyword variants stripped when Forward+ is Off or WebGL1 target
 - Dedicated PostFX shaders (DOF, Outline, Vignette, etc.) stripped when their effect type is not present in any `PostFXSettings` in the project
 - Bloom/ColorGrading passes stripped when those effects are absent from all `PostFXSettings` queues
@@ -245,6 +307,8 @@ Automatic stripping of unused shader variants based on build target and Graphics
 - Deferred lighting shader and `DeferredGBuffer` pass stripped in Forward mode
 
 ### Shaders
+
+[简体中文 ↗](README.zh-CN.md#shaders)
 
 | Shader | Description |
 |--------|-------------|
@@ -281,10 +345,13 @@ Automatic stripping of unused shader variants based on build target and Graphics
 
 ## Project Structure
 
+[简体中文 ↗](README.zh-CN.md#project-structure)
+
 ```
 com.taotie.render-pipelines/
 ├── package.json
 ├── README.md
+├── README.zh-CN.md                # Simplified Chinese documentation
 ├── LICENSE
 ├── Runtime/
 │   ├── Data/                      # Pipeline settings (camera, shadow, post-FX, SSAO, etc.)
@@ -295,7 +362,7 @@ com.taotie.render-pipelines/
 │   │   ├── PostFXEffect.cs        # Abstract base class
 │   │   ├── PostFXEffectRegistry.cs # Reflection-based discovery
 │   │   ├── Volume/                # VolumeComponent subclasses
-│   │   └── *Effect.cs             # 15 effect implementations
+│   │   └── *Effect.cs             # 16 built-in effects
 │   ├── CameraRenderer.cs          # Main camera renderer
 │   ├── Shadows.cs                 # Shadow rendering
 │   └── TaoTieRenderPipeline.cs    # Pipeline asset & entry point
@@ -307,21 +374,23 @@ com.taotie.render-pipelines/
 │   ├── ForwardPlusCulling.compute # GPU tile light culling
 │   ├── Lit.shader                 # PBR lit shader
 │   ├── PostFXStack.shader         # Post-processing stack
-│   └── ...                        # 25 shader files total
+│   └── ...                        # Additional rendering and post-processing shaders
 ├── LWGUI/                         # Light Weight Shader GUI
 └── Samples~/                      # Sample content
     ├── Examples/                  # Scripts, pipeline asset, post-FX presets
-    └── Scenes/                    # 8 example scenes
+    └── Scenes/                    # 7 example scenes and shared materials
 ```
 
 ---
 
 ## Getting Started
 
+[简体中文 ↗](README.zh-CN.md#getting-started)
+
 1. Clone this repository into your Unity project's `Packages/` directory:
    ```bash
    cd YourUnityProject/Packages
-   git clone https://github.com/526077247/TaoTieRP.git
+   git clone https://github.com/526077247/TaoTieRP.git com.taotie.render-pipelines
    ```
    Or add it via `manifest.json`:
    ```json
@@ -336,11 +405,14 @@ com.taotie.render-pipelines/
 
 ### Example Scenes
 
+[简体中文 ↗](README.zh-CN.md#example-scenes)
+
+The seven scenes share Lit and Unlit presets from the `Common Materials` folder.
+
 | Scene | Showcases |
 |-------|-----------|
 | Baked Light | Baked lighting, lightmaps, shadowmask |
 | Circuitry | Complex materials and geometry |
-| Common Materials | Lit/Unlit material presets |
 | LOD | LOD group and cross-fade |
 | Many Lights | Forward+ tile-based light culling |
 | Multiple Cameras | Per-camera Volume filtering via Layer Mask |

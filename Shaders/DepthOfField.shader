@@ -14,7 +14,7 @@ Shader "Hidden/TaoTie RP/Depth Of Field" {
             Name "DoF CoC"
 
             HLSLPROGRAM
-            #pragma vertex DOFPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment CoCPassFragment
             ENDHLSL
         }
@@ -24,7 +24,7 @@ Shader "Hidden/TaoTie RP/Depth Of Field" {
             Name "DoF Blur"
 
             HLSLPROGRAM
-            #pragma vertex DOFPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment DOFBlurPassFragment
             ENDHLSL
         }
@@ -34,7 +34,7 @@ Shader "Hidden/TaoTie RP/Depth Of Field" {
             Name "DoF Composite"
 
             HLSLPROGRAM
-            #pragma vertex DOFPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment DOFCompositePassFragment
             ENDHLSL
         }

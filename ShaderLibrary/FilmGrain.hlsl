@@ -9,21 +9,7 @@ float _GrainIntensity;
 float _GrainLumaResponse;
 float4 _GrainTexelSize; // xy = 1/width, 1/height
 
-struct GrainVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-GrainVaryings GrainPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    GrainVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Hash-based noise �?no texture lookup needed
 float Hash(float2 p)
@@ -32,7 +18,7 @@ float Hash(float2 p)
     return frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
 }
 
-float4 GrainFragment(GrainVaryings input) : SV_Target
+float4 GrainFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
     float4 source = SAMPLE_TEXTURE2D(_GrainSource, sampler_linear_clamp, uv);

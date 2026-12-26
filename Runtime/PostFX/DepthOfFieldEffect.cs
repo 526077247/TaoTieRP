@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Experimental.Rendering.RenderGraphModule;
 using UnityEngine.Rendering;
@@ -20,8 +19,6 @@ namespace TaoTie.RenderPipelines
 
         [HideInInspector] public Shader dofShader;
 
-        static Material dofMaterial;
-
         [System.Serializable]
         public struct DOFSettings
         {
@@ -35,8 +32,6 @@ namespace TaoTie.RenderPipelines
         public override string DisplayName => "Depth Of Field";
 
         public override string ShaderName => "Hidden/TaoTie RP/Depth Of Field";
-
-        public override IReadOnlyList<string> RequiredPassNames => System.Array.Empty<string>();
 
         public override void EnsureShaderReference()
         {
@@ -66,7 +61,7 @@ namespace TaoTie.RenderPipelines
                 camera.cameraType == CameraType.Preview)
                 return source;
 
-            EnsureMaterial();
+            var dofMaterial = GetMaterial(dofShader);
             if (dofMaterial == null || dofMaterial.passCount < 3)
                 return source;
 
@@ -74,10 +69,7 @@ namespace TaoTie.RenderPipelines
                 ? textures.depthCopy
                 : textures.depthAttachment;
 
-            GraphicsFormat colorFormat = stack.UseHDR &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R8G8B8A8_UNorm;
+            GraphicsFormat colorFormat = ColorFormatFor(stack.UseHDR);
 
             Vector4 dofParams = new(settings.focusDistance, settings.focusRange, 0f, 0f);
             Vector4 texelSize = new(
@@ -138,52 +130,6 @@ namespace TaoTie.RenderPipelines
                 static (pass, context) => pass.Render(context));
 
             return compositePass.resultTexture;
-        }
-
-        static Shader cachedShader;
-        static bool disposedRegistered;
-
-        void EnsureMaterial()
-        {
-            Shader shader = dofShader;
-            if (shader == null)
-            {
-                if (cachedShader == null)
-                    cachedShader = Shader.Find(ShaderName);
-                shader = cachedShader;
-            }
-            else
-            {
-                cachedShader = shader;
-            }
-            if (shader == null)
-            {
-                dofMaterial = null;
-                return;
-            }
-            if (dofMaterial == null || dofMaterial.shader != shader)
-            {
-                if (dofMaterial != null)
-                    CoreUtils.Destroy(dofMaterial);
-                dofMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            }
-            if (!disposedRegistered)
-            {
-                disposedRegistered = true;
-                RegisterDispose(Dispose);
-            }
-        }
-
-        protected override void DisposeInternal() => Dispose();
-
-        static void Dispose()
-        {
-            if (dofMaterial != null)
-            {
-                CoreUtils.Destroy(dofMaterial);
-                dofMaterial = null;
-            }
-            disposedRegistered = false;
         }
 
         class DOFBlurPass

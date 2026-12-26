@@ -23,7 +23,7 @@ namespace TaoTie.RenderPipelines
 			_ => 256,
 		};
 
-		static int effectiveWordsPerTile => Mathf.CeilToInt(maxOtherLightCount / 32f);
+		static int effectiveWordsPerTile => math.max(1, ((notOpenGLES ? s_otherLightCount : maxOtherLightCount) + 31) >> 5);
 
 		private static readonly bool notOpenGLES = SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES2 &&
 		                                           SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3 &&
@@ -148,23 +148,24 @@ namespace TaoTie.RenderPipelines
 		static Vector4[] lightBounds = new Vector4[maxOtherLightCount];
 
 		// Static arrays for light priority selection (avoid per-frame allocation)
-		static int[] s_candidateIndices;
+		static NativeArray<int4> tileBounds;
+		static JobHandle tileJob;
 		static NativeArray<uint> tileBitmaskArray;
 		private static Texture2D tileBitmaskTexture;
 		private static ComputeBuffer tileBitmaskBuffer;
-		static int tileBitmaskBufferSize;
+
 		static NativeArray<uint> zBinData;
 		private static Texture2D zBinTexture;
 		private static ComputeBuffer zBinBuffer;
-		static int zBinBufferSize;
+
 		static NativeArray<float2> lightZRangesNative;
 		static ComputeBuffer lightZRangesBuffer;
-		static int lightZRangesBufferSize;
+
 		public static ComputeShader CullComputeShader { get; set; }
-		static int cullKernel = -1;
+		static int cullKernel = -1, clearKernel = -1;
 		static bool cullKernelChecked = false;
 		static ComputeBuffer lightBoundsBuffer;
-		static int lightBoundsBufferSize;
+
 		static Texture2D dummyTexture;
 
 		static void EnsureDummyTexture()
@@ -179,9 +180,9 @@ namespace TaoTie.RenderPipelines
 				dummyTexture.name = "Dummy";
 			}
 		}
-		static NativeArray<float4> lightBoundsNative;
+
 		static bool tileDataDirty = true;
-		Matrix4x4 viewMatrix;
+
 		Vector3 cameraPosition;
 
 		public void Setup(
@@ -190,7 +191,7 @@ namespace TaoTie.RenderPipelines
 			bool useDepth25D, Camera camera)
 		{
 			this.cullingResults = cullingResults;
-			shadows.Setup(cullingResults, shadowSettings);
+			shadows.Setup(cullingResults, shadowSettings, camera);
 			s_useForwardPlus = useForwardPlus;
 			s_useDeferred = useDeferred;
 			s_useDepth25D = useDepth25D;
@@ -198,8 +199,7 @@ namespace TaoTie.RenderPipelines
 			{
 				s_maxLightsPerTile = shadowSettings.other.maxLightsPerTile;
 				s_zBinCount = shadowSettings.other.zBinCount;
-				viewMatrix = camera.worldToCameraMatrix;
-				s_viewMatrix = viewMatrix;
+				s_viewMatrix = camera.worldToCameraMatrix;
 				s_cameraNear = camera.nearClipPlane;
 				s_cameraFar = camera.farClipPlane;
 				cameraPosition = camera.transform.position;
@@ -231,6 +231,20 @@ namespace TaoTie.RenderPipelines
 			SetupLights(renderingLayerMask, shadowSettings);
 		}
 
+		// Strict comparison and swaps preserve tie order, including shadow and cookie indices.
+		static void SelectLights(float[] scores, int[] indices, int count, int limit)
+		{
+			for (int a = 0; a < limit; a++)
+			{
+				int best = a;
+				for (int b = a + 1; b < count; b++)
+					if (scores[b] > scores[best]) best = b;
+				if (best == a) continue;
+				(scores[a], scores[best]) = (scores[best], scores[a]);
+				(indices[a], indices[best]) = (indices[best], indices[a]);
+			}
+		}
+
 		void SetupLights(int renderingLayerMask, ShadowSettings shadowSettings)
 		{
 			NativeArray<VisibleLight> visibleLights = cullingResults.visibleLights;
@@ -244,9 +258,9 @@ namespace TaoTie.RenderPipelines
 
 			// Ensure candidate arrays
 			int visCount = visibleLights.Length;
-			if (s_candidateIndices == null || s_candidateIndices.Length < visCount)
+			if (s_pixelCandidates == null || s_pixelCandidates.Length < visCount)
 			{
-				s_candidateIndices = new int[visCount];
+
 				s_pixelCandidates = new int[visCount];
 				s_pixelScores = new float[visCount];
 				s_vertexCandidates = new int[visCount];
@@ -311,47 +325,17 @@ namespace TaoTie.RenderPipelines
 				}
 			}
 
-			int max;
-			if (s_useForwardPlus)
-			{
-				max = s_maxLightsPerTile * TileCount;
-				if (maxOtherLightCount < max)
-					max = maxOtherLightCount;
-			}
-			else if (s_useDeferred)
-			{
-				// Deferred: all lights are per-pixel, no vertex lights, no cap
-				max = s_pixelCandidateCount;
-			}
-			else
-			{
-				max = shadowSettings.maxOtherLights;
-				if (max > maxOtherLightCount)
-					max = maxOtherLightCount;
-			}
-
-			// Ensure capacity for pixel + vertex lights (shared arrays)
-			EnsureOtherLightArrayCapacity(Mathf.Min(maxOtherLightCount, s_pixelCandidateCount + s_vertexCandidateCount));
+			int limit = s_useForwardPlus ? s_maxLightsPerTile * TileCount :
+				s_useDeferred ? s_pixelCandidateCount : shadowSettings.maxOtherLights;
+			int max = Mathf.Min(limit, maxOtherLightCount);
 
 			// Sort pixel candidates by score (descending)
 			int pixelLimit = Mathf.Min(s_pixelCandidateCount, max);
 			if (s_pixelCandidateCount > max)
 			{
-				for (int a = 0; a < max; a++)
-				{
-					int best = a;
-					for (int b = a + 1; b < s_pixelCandidateCount; b++)
-					{
-						if (s_pixelScores[b] > s_pixelScores[best])
-							best = b;
-					}
-					if (best != a)
-					{
-						(s_pixelScores[a], s_pixelScores[best]) = (s_pixelScores[best], s_pixelScores[a]);
-						(s_pixelCandidates[a], s_pixelCandidates[best]) = (s_pixelCandidates[best], s_pixelCandidates[a]);
-					}
-				}
-				// Demoted pixel lights (beyond pixelLimit) → vertex candidates (skip in Deferred: no vertex lights)
+				SelectLights(s_pixelScores, s_pixelCandidates, s_pixelCandidateCount, max);
+
+				// Preserve the original demotion order and priority.
 				if (!s_useDeferred)
 				{
 					for (int a = pixelLimit; a < s_pixelCandidateCount; a++)
@@ -364,64 +348,29 @@ namespace TaoTie.RenderPipelines
 				}
 			}
 
-			// Setup pixel lights
-			for (i = 0; i < pixelLimit; i++)
+			s_otherLightCount = otherLightCount = pixelLimit;
+			int vertexCount = Mathf.Min(s_vertexCandidateCount, maxOtherLightCount - pixelLimit);
+			SelectLights(s_vertexScores, s_vertexCandidates, s_vertexCandidateCount, vertexCount);
+			totalLightCount = pixelLimit + vertexCount;
+			for (i = 0; i < totalLightCount; i++)
 			{
-				int vi = s_pixelCandidates[i];
-				VisibleLight visibleLight = visibleLights[vi];
-				Light light = visibleLight.light;
-				if (s_useForwardPlus)
-					SetupForwardPlus(otherLightCount, ref visibleLight);
-				if (visibleLight.lightType == LightType.Point)
-					SetupPointLight(otherLightCount, vi, ref visibleLight, light);
-				else
-					SetupSpotLight(otherLightCount, vi, ref visibleLight, light);
-				otherLightCount++;
-			}
-			s_otherLightCount = otherLightCount;
-
-			// Sort vertex candidates by score (descending)
-			int vertexMax = Mathf.Min(s_vertexCandidateCount, maxOtherLightCount - otherLightCount);
-			if (s_vertexCandidateCount > 1)
-			{
-				int sortEnd = Mathf.Min(vertexMax, s_vertexCandidateCount);
-				for (int a = 0; a < sortEnd; a++)
+				bool vertex = i >= pixelLimit;
+				int vi = vertex ? s_vertexCandidates[i - pixelLimit] : s_pixelCandidates[i];
+				var visible = visibleLights[vi];
+				if (s_useForwardPlus && !vertex)
 				{
-					int best = a;
-					for (int b = a + 1; b < s_vertexCandidateCount; b++)
-					{
-						if (s_vertexScores[b] > s_vertexScores[best])
-							best = b;
-					}
-					if (best != a)
-					{
-						(s_vertexScores[a], s_vertexScores[best]) = (s_vertexScores[best], s_vertexScores[a]);
-						(s_vertexCandidates[a], s_vertexCandidates[best]) = (s_vertexCandidates[best], s_vertexCandidates[a]);
-					}
+					var r = visible.screenRect;
+					lightBounds[i] = new Vector4(r.xMin, r.yMin, r.xMax, r.yMax);
 				}
+				SetupOtherLight(i, vi, ref visible, vertex);
 			}
-
-			// Setup vertex lights (appended to same _OtherLight arrays after pixel lights)
-			int vertexCount = 0;
-			for (i = 0; i < vertexMax; i++)
-			{
-				int vi = s_vertexCandidates[i];
-				VisibleLight visibleLight = visibleLights[vi];
-				Light light = visibleLight.light;
-				int idx = otherLightCount + vertexCount;
-				if (visibleLight.lightType == LightType.Point)
-					SetupVertexPointLight(idx, ref visibleLight, light);
-				else
-					SetupVertexSpotLight(idx, ref visibleLight, light);
-				vertexCount++;
-			}
-			totalLightCount = otherLightCount + vertexCount;
 
 			if (s_useForwardPlus)
 			{
-				EnsureTileBuffers(s_tileCount);
+				tileJob.Complete();
 				EnsureComputeKernel();
-				EnsureLightBoundsNative();
+				EnsureTileBuffers(s_tileCount);
+
 				EnsureLightZRangesNative();
 				ComputeLightZRanges();
 				BuildZBinData();
@@ -544,10 +493,11 @@ namespace TaoTie.RenderPipelines
 			bool useGpuCompute = canUseBuffer && CullComputeShader != null && cullKernel >= 0;
 			if (tileDataDirty)
 			{
+				if (!useGpuCompute) tileJob.Complete();
 				if (useGpuCompute)
 				{
-					lightBoundsBuffer.SetData(lightBounds, 0, 0, s_otherLightCount);
-					lightZRangesBuffer.SetData(lightZRangesNative, 0, 0, s_otherLightCount);
+					if (s_otherLightCount > 0) lightBoundsBuffer.SetData(lightBounds, 0, 0, s_otherLightCount);
+					if (s_useDepth25D && s_otherLightCount > 0) lightZRangesBuffer.SetData(lightZRangesNative, 0, 0, s_otherLightCount);
 					CullComputeShader.SetBuffer(cullKernel, "_LightBounds", lightBoundsBuffer);
 					CullComputeShader.SetBuffer(cullKernel, "_LightZRanges", lightZRangesBuffer);
 					CullComputeShader.SetBuffer(cullKernel, "_TileBitmask", tileBitmaskBuffer);
@@ -574,23 +524,14 @@ namespace TaoTie.RenderPipelines
 						? new Vector4(-1 + f / n, 1, range / fn, 1 / f)
 						: new Vector4(1 - f / n, f / n, -range / fn, 1 / n);
 					CullComputeShader.SetVector("_DepthZBufferParams", zBufferParams);
-
-					// Clear bitmask before per-light dispatch (InterlockedOr needs zeroed buffer)
-					unsafe
-					{
-						UnsafeUtility.MemSet(
-							tileBitmaskArray.GetUnsafePtr(), 0,
-							tileBitmaskArray.Length * sizeof(uint));
-					}
-					tileBitmaskBuffer.SetData(tileBitmaskArray);
-
-					// Per-light dispatch: each thread handles one light
-					int lightGroups = Mathf.Max(1, Mathf.CeilToInt(s_otherLightCount / 64f));
-					buffer.DispatchCompute(CullComputeShader, cullKernel, lightGroups, 1, 1);
+					CullComputeShader.SetBuffer(clearKernel, "_TileBitmask", tileBitmaskBuffer);
+					buffer.DispatchCompute(CullComputeShader, clearKernel, (s_tileCount.x + 7) / 8, (s_tileCount.y + 7) / 8, 1);
+					if (s_otherLightCount > 0)
+						buffer.DispatchCompute(CullComputeShader, cullKernel, s_otherLightCount, 1, 1);
 				}
 				else if (canUseBuffer)
 				{
-					tileBitmaskBuffer.SetData(tileBitmaskArray);
+					tileBitmaskBuffer.SetData(tileBitmaskArray, 0, 0, TileCount * effectiveWordsPerTile);
 				}
 				else
 				{
@@ -599,7 +540,7 @@ namespace TaoTie.RenderPipelines
 				}
 
 				if (canUseBuffer && zBinBuffer != null)
-					zBinBuffer.SetData(zBinData);
+					zBinBuffer.SetData(zBinData, 0, 0, s_zBinCount * effectiveWordsPerTile);
 				else if (zBinTexture != null)
 				{
 					zBinTexture.SetPixelData(zBinData.Reinterpret<float>(), 0);
@@ -669,106 +610,52 @@ namespace TaoTie.RenderPipelines
 			}
 		}
 
-		void SetupPointLight(
-			int index, int visibleIndex, ref VisibleLight visibleLight, Light light)
+		void SetupOtherLight(int index, int visibleIndex, ref VisibleLight visibleLight, bool vertex)
 		{
-			Vector4 color = GetFinalColor(ref visibleLight);
-			Vector4 position = visibleLight.localToWorldMatrix.GetColumn(3);
-			position.w =
-				1f / Mathf.Max(visibleLight.range * visibleLight.range, 0.00001f);
-			Vector4 spotAngles = new Vector4(0f, 1f);
-			Vector4 dirAndmask = Vector4.zero;
-			dirAndmask.w = RenderLayerMaskToFloat(light.renderingLayerMask);
-			Vector4 shadowData = shadows.ReserveOtherShadows(light, visibleIndex);
-			otherLightColors[index] = color;
+			Light light = visibleLight.light;
+			bool spot = visibleLight.lightType == LightType.Spot;
+			var position = visibleLight.localToWorldMatrix.GetColumn(3);
+			position.w = 1f / Mathf.Max(visibleLight.range * visibleLight.range, 0.00001f);
+			var direction = spot ? -visibleLight.localToWorldMatrix.GetColumn(2) : Vector4.zero;
+			if (spot || !vertex) direction.w = RenderLayerMaskToFloat(light.renderingLayerMask);
+			otherLightColors[index] = GetFinalColor(ref visibleLight);
 			otherLightPositions[index] = position;
-			otherLightSpotAngles[index] = spotAngles;
-			otherLightDirectionsAndMasks[index] = dirAndmask;
-			otherLightShadowData[index] = shadowData;
-		}
-
-		void SetupSpotLight(
-			int index, int visibleIndex, ref VisibleLight visibleLight, Light light)
-		{
-			Vector4 color = GetFinalColor(ref visibleLight);
-			Vector4 position = visibleLight.localToWorldMatrix.GetColumn(3);
-			position.w =
-				1f / Mathf.Max(visibleLight.range * visibleLight.range, 0.00001f);
-			Vector4 dirAndMask = -visibleLight.localToWorldMatrix.GetColumn(2);
-			dirAndMask.w = RenderLayerMaskToFloat(light.renderingLayerMask);
-			float innerCos = Mathf.Cos(Mathf.Deg2Rad * 0.5f * light.innerSpotAngle);
-			float outerCos = Mathf.Cos(
-				Mathf.Deg2Rad * 0.5f * visibleLight.spotAngle);
-			float angleRangeInv = 1f / Mathf.Max(innerCos - outerCos, 0.001f);
-			Vector4 spotAngles = new Vector4(
-				angleRangeInv, -outerCos * angleRangeInv
-			);
-			Vector4 shadowData = shadows.ReserveOtherShadows(
-				light, visibleIndex);
-			Matrix4x4 cookieMatrix = Matrix4x4.identity;
-			float cookieEnabled = 0f;
-			Texture cookieTex = null;
-			if (light.cookie != null)
+			otherLightDirectionsAndMasks[index] = direction;
+			otherLightShadowData[index] = vertex ? Vector4.zero : shadows.ReserveOtherShadows(light, visibleIndex);
+			if (!spot)
 			{
-				Matrix4x4 worldToLight = visibleLight.localToWorldMatrix.inverse;
-				float spotAngle = visibleLight.spotAngle;
-				float range = visibleLight.range;
-				Matrix4x4 persp = Matrix4x4.Perspective(spotAngle, 1f, 0.001f, range);
-				persp.m22 = -persp.m22;
-				cookieMatrix = persp * worldToLight;
-				cookieEnabled = 1f;
-				activeCookieCount++;
-				cookieTex = light.cookie;
+				otherLightSpotAngles[index] = new Vector4(0f, 1f);
+				return;
 			}
 
-			otherLightColors[index] = color;
-			otherLightPositions[index] = position;
-			otherLightDirectionsAndMasks[index] = dirAndMask;
-			otherLightSpotAngles[index] = spotAngles;
-			otherLightShadowData[index] = shadowData;
-			if (index < maxCookieOtherLightCount)
+			float inner = Mathf.Cos(Mathf.Deg2Rad * 0.5f * light.innerSpotAngle);
+			float outer = Mathf.Cos(Mathf.Deg2Rad * 0.5f * visibleLight.spotAngle);
+			float inv = 1f / Mathf.Max(inner - outer, 0.001f);
+			otherLightSpotAngles[index] = new Vector4(inv, -outer * inv);
+			if (vertex) return;
+
+			Texture cookie = light.cookie;
+			if (cookie) activeCookieCount++;
+			if (index >= maxCookieOtherLightCount) return;
+			otherCookieTextures[index] = cookie;
+			otherCookieEnabled[index] = cookie ? 1f : 0f;
+			var matrix = Matrix4x4.identity;
+			if (cookie)
 			{
-				otherCookieMatrices[index] = cookieMatrix;
-				otherCookieEnabled[index] = cookieEnabled;
-				otherCookieTextures[index] = cookieTex;
+				var projection = Matrix4x4.Perspective(visibleLight.spotAngle, 1f, 0.001f, visibleLight.range);
+				projection.m22 = -projection.m22;
+				matrix = projection * visibleLight.localToWorldMatrix.inverse;
 			}
-		}
-
-		void SetupVertexPointLight(int index, ref VisibleLight visibleLight, Light light)
-		{
-			Vector4 color = GetFinalColor(ref visibleLight);
-			Vector4 position = visibleLight.localToWorldMatrix.GetColumn(3);
-			position.w = 1f / Mathf.Max(visibleLight.range * visibleLight.range, 0.00001f);
-			otherLightColors[index] = color;
-			otherLightPositions[index] = position;
-			otherLightDirectionsAndMasks[index] = Vector4.zero;
-			otherLightSpotAngles[index] = new Vector4(0f, 1f);
-			otherLightShadowData[index] = Vector4.zero;
-		}
-
-		void SetupVertexSpotLight(int index, ref VisibleLight visibleLight, Light light)
-		{
-			Vector4 color = GetFinalColor(ref visibleLight);
-			Vector4 position = visibleLight.localToWorldMatrix.GetColumn(3);
-			position.w = 1f / Mathf.Max(visibleLight.range * visibleLight.range, 0.00001f);
-			Vector4 dirAndMask = -visibleLight.localToWorldMatrix.GetColumn(2);
-			dirAndMask.w = RenderLayerMaskToFloat(light.renderingLayerMask);
-			float innerCos = Mathf.Cos(Mathf.Deg2Rad * 0.5f * light.innerSpotAngle);
-			float outerCos = Mathf.Cos(Mathf.Deg2Rad * 0.5f * visibleLight.spotAngle);
-			float angleRangeInv = 1f / Mathf.Max(innerCos - outerCos, 0.001f);
-			Vector4 spotAngles = new Vector4(angleRangeInv, -outerCos * angleRangeInv);
-			otherLightColors[index] = color;
-			otherLightPositions[index] = position;
-			otherLightDirectionsAndMasks[index] = dirAndMask;
-			otherLightSpotAngles[index] = spotAngles;
-			otherLightShadowData[index] = Vector4.zero;
+			otherCookieMatrices[index] = matrix;
 		}
 
 		public static void Dispose()
 		{
+			Shadows.ReleaseAtlas();
+			tileJob.Complete();
 			if (tileBitmaskArray.IsCreated) tileBitmaskArray.Dispose();
 			if (zBinData.IsCreated) zBinData.Dispose();
-			if (lightBoundsNative.IsCreated) lightBoundsNative.Dispose();
+			if (tileBounds.IsCreated) tileBounds.Dispose();
 			if (lightZRangesNative.IsCreated) lightZRangesNative.Dispose();
 			if (tileBitmaskTexture != null) Object.DestroyImmediate(tileBitmaskTexture);
 			if (zBinTexture != null) Object.DestroyImmediate(zBinTexture);
@@ -777,7 +664,7 @@ namespace TaoTie.RenderPipelines
 			zBinBuffer?.Release();
 			lightBoundsBuffer?.Release();
 			lightZRangesBuffer?.Release();
-			tileBitmaskBufferSize = zBinBufferSize = lightBoundsBufferSize = lightZRangesBufferSize = 0;
+
 			cullKernel = -1;
 			cullKernelChecked = false;
 		}
@@ -810,53 +697,18 @@ namespace TaoTie.RenderPipelines
 			return TextureFormat.R8;
 		}
 
-		static readonly int maxTexSize = SystemInfo.maxTextureSize;
-
-		static int NextPow2(int v)
-		{
-			if (v <= 1) return 1;
-			v--;
-			v |= v >> 1;
-			v |= v >> 2;
-			v |= v >> 4;
-			v |= v >> 8;
-			v |= v >> 16;
-			return v + 1;
-		}
-
 		void EnsureComputeKernel()
 		{
 			if (cullKernelChecked) return;
 			cullKernelChecked = true;
 #if !UNITY_WEBGL || UNITY_EDITOR
 			if (CullComputeShader != null && SystemInfo.supportsComputeShaders &&
-			    CullComputeShader.HasKernel("CullLights"))
+			    CullComputeShader.HasKernel("CullLights") && CullComputeShader.HasKernel("ClearTiles"))
 			{
 				cullKernel = CullComputeShader.FindKernel("CullLights");
+				clearKernel = CullComputeShader.FindKernel("ClearTiles");
 			}
 #endif
-		}
-
-		static void EnsureOtherLightArrayCapacity(int requiredSize)
-		{
-			if (otherLightColors.Length >= requiredSize) return;
-			int newSize = Mathf.NextPowerOfTwo(requiredSize);
-			Array.Resize(ref otherLightColors, newSize);
-			Array.Resize(ref otherLightPositions, newSize);
-			Array.Resize(ref otherLightDirectionsAndMasks, newSize);
-			Array.Resize(ref otherLightSpotAngles, newSize);
-			Array.Resize(ref otherLightShadowData, newSize);
-			Array.Resize(ref lightBounds, newSize);
-		}
-
-		void EnsureLightBoundsNative()
-		{
-			int size = maxOtherLightCount;
-			if (!lightBoundsNative.IsCreated || lightBoundsNative.Length < size)
-			{
-				if (lightBoundsNative.IsCreated) lightBoundsNative.Dispose();
-				lightBoundsNative = new NativeArray<float4>(size, Allocator.Persistent);
-			}
 		}
 
 		void EnsureLightZRangesNative()
@@ -869,109 +721,71 @@ namespace TaoTie.RenderPipelines
 			}
 		}
 
-		void BuildTileBitmaskJob()
+		static void BuildTileBitmaskJob()
 		{
+			if (!tileBounds.IsCreated)
+				tileBounds = new NativeArray<int4>(maxOtherLightCount, Allocator.Persistent);
 			for (int i = 0; i < s_otherLightCount; i++)
-				lightBoundsNative[i] = lightBounds[i];
-			unsafe
 			{
-				UnsafeUtility.MemSet(
-					tileBitmaskArray.GetUnsafePtr(), 0,
-					tileBitmaskArray.Length * sizeof(uint));
+				Vector4 b = lightBounds[i];
+				tileBounds[i] = new int4(
+					math.max(0, (int)math.ceil(b.x * s_screenUVToTileCoords.x) - 1),
+					math.max(0, (int)math.ceil(b.y * s_screenUVToTileCoords.y) - 1),
+					math.min(s_tileCount.x - 1, (int)math.floor(b.z * s_screenUVToTileCoords.x)),
+					math.min(s_tileCount.y - 1, (int)math.floor(b.w * s_screenUVToTileCoords.y)));
 			}
-
-			var job = new TileCullJob
+			tileJob = new TileCullJob
 			{
-				lightBounds = lightBoundsNative,
-				tileCount = new int2(s_tileCount.x, s_tileCount.y),
-				dataStride = s_tileDataTexSize.x,
-				screenUVToTileCoords = new float2(s_screenUVToTileCoords.x, s_screenUVToTileCoords.y),
-				wordsPerTile = effectiveWordsPerTile,
-				tileBitmask = tileBitmaskArray,
-			};
-			JobHandle handle = job.Schedule(s_otherLightCount, 64);
-			handle.Complete();
+				bounds = tileBounds, lightCount = s_otherLightCount,
+				stride = s_tileDataTexSize.x, wordsPerTile = effectiveWordsPerTile,
+				masks = tileBitmaskArray
+			}.Schedule(s_tileCount.y, 2);
 		}
 
-		void EnsureTileBuffers(Vector2Int tileSize)
+		static void EnsureBuffer(ref ComputeBuffer buffer, int count, int stride)
 		{
-			int wpt = effectiveWordsPerTile;
-			int dataW = Mathf.Min(NextPow2(Mathf.Max(tileSize.x, 1)), maxTexSize);
-			int dataH = Mathf.Min(NextPow2(Mathf.Max(tileSize.y, 1)), maxTexSize);
-			int bitmaskTexW = Mathf.Min(dataW * wpt, maxTexSize);
-			int bitmaskTexH = Mathf.Min(dataH, maxTexSize);
-			int zBinTexW = Mathf.Min(wpt, maxTexSize);
-			int zBinTexH = Mathf.Min(s_zBinCount, maxTexSize);
-			if (tileBitmaskTexture == null ||
-			    tileBitmaskTexture.width < bitmaskTexW ||
-			    tileBitmaskTexture.height < bitmaskTexH)
-			{
-				if (tileBitmaskTexture != null) Object.DestroyImmediate(tileBitmaskTexture);
-				tileBitmaskTexture = new Texture2D(bitmaskTexW, bitmaskTexH, rFormat, false)
-				{
-					filterMode = FilterMode.Point,
-					wrapMode = TextureWrapMode.Clamp
-				};
-			}
+			if (buffer != null && buffer.IsValid() && buffer.count >= count) return;
+			buffer?.Release();
+			buffer = new ComputeBuffer(count, stride);
+		}
 
-			if (zBinTexture == null ||
-			    zBinTexture.width < zBinTexW ||
-			    zBinTexture.height < zBinTexH)
+		static void EnsureMap(ref Texture2D map, int width, int height)
+		{
+			if (map && map.width >= width && map.height >= height) return;
+			CoreUtils.Destroy(map);
+			map = new Texture2D(width, height, rFormat, false)
 			{
-				if (zBinTexture != null) Object.DestroyImmediate(zBinTexture);
-				zBinTexture = new Texture2D(zBinTexW, zBinTexH, rFormat, false)
-				{
-					filterMode = FilterMode.Point,
-					wrapMode = TextureWrapMode.Clamp
-				};
-			}
+				filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+			};
+		}
 
-			s_tileDataTexSize = new Vector2Int(tileBitmaskTexture.width / wpt, tileBitmaskTexture.height);
-			int actualBitmaskSize = s_tileDataTexSize.x * s_tileDataTexSize.y * wpt;
-			if (!tileBitmaskArray.IsCreated || tileBitmaskArray.Length < actualBitmaskSize)
-			{
-				if (tileBitmaskArray.IsCreated) tileBitmaskArray.Dispose();
-				tileBitmaskArray = new NativeArray<uint>(actualBitmaskSize, Allocator.Persistent);
-			}
+		static void EnsureTileBuffers(Vector2Int size)
+		{
+			int words = effectiveWordsPerTile;
+			s_tileDataTexSize = size;
 #if !UNITY_WEBGL || UNITY_EDITOR
 			if (notOpenGLES)
 			{
-				if (tileBitmaskBufferSize < actualBitmaskSize)
+				EnsureBuffer(ref tileBitmaskBuffer, TileCount * words, sizeof(uint));
+				EnsureBuffer(ref zBinBuffer, s_zBinCount * words, sizeof(uint));
+				if (CullComputeShader != null && cullKernel >= 0)
 				{
-					tileBitmaskBuffer?.Release();
-					tileBitmaskBuffer = new ComputeBuffer(actualBitmaskSize, 4);
-					tileBitmaskBufferSize = actualBitmaskSize;
-				}
-
-				int zBinTotal = s_zBinCount * wpt;
-				if (zBinBufferSize < zBinTotal)
-				{
-					zBinBuffer?.Release();
-					zBinBuffer = new ComputeBuffer(zBinTotal, 4);
-					zBinBufferSize = zBinTotal;
-				}
-
-				if (lightBoundsBufferSize < maxOtherLightCount)
-				{
-					lightBoundsBuffer?.Release();
-					lightBoundsBuffer = new ComputeBuffer(maxOtherLightCount, 16);
-					lightBoundsBufferSize = maxOtherLightCount;
-				}
-
-				if (lightZRangesBufferSize < maxOtherLightCount)
-				{
-					lightZRangesBuffer?.Release();
-					lightZRangesBuffer = new ComputeBuffer(maxOtherLightCount, 8); // float2 = 8 bytes
-					lightZRangesBufferSize = maxOtherLightCount;
+					EnsureBuffer(ref lightBoundsBuffer, maxOtherLightCount, 16);
+					EnsureBuffer(ref lightZRangesBuffer, maxOtherLightCount, 8);
+					return;
 				}
 			}
+			else
 #endif
-		}
-
-		void SetupForwardPlus(int lightIndex, ref VisibleLight visibleLight)
-		{
-			Rect r = visibleLight.screenRect;
-			lightBounds[lightIndex] = math.float4(r.xMin, r.yMin, r.xMax, r.yMax);
+			{
+				EnsureMap(ref tileBitmaskTexture, size.x * words, size.y);
+				EnsureMap(ref zBinTexture, words, s_zBinCount);
+				s_tileDataTexSize = new Vector2Int(tileBitmaskTexture.width / words, tileBitmaskTexture.height);
+			}
+			int count = s_tileDataTexSize.x * s_tileDataTexSize.y * words;
+			if (tileBitmaskArray.IsCreated && tileBitmaskArray.Length >= count) return;
+			if (tileBitmaskArray.IsCreated) tileBitmaskArray.Dispose();
+			tileBitmaskArray = new NativeArray<uint>(count, Allocator.Persistent);
 		}
 	}
 }

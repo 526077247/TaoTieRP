@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Posterize" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/Posterize.hlsl"
-            #pragma vertex PosterizePassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment PosterizeFragment
             ENDHLSL
         }

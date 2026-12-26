@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Chromatic Aberration" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/ChromaticAberration.hlsl"
-            #pragma vertex CAPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment CAFragment
             ENDHLSL
         }

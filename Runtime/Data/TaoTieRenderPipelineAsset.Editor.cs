@@ -44,27 +44,18 @@ namespace TaoTie.RenderPipelines
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var asset = AssetDatabase.LoadAssetAtPath<TaoTieRenderPipelineAsset>(path);
-                if (asset != null)
-                {
-                    bool dirty = false;
-                    if (asset.settings.defaultMaterial == null)
-                    {
-                        asset.settings.defaultMaterial = LoadDefaultMaterial();
-                        dirty = true;
-                    }
-                    if (asset.settings.forwardPlusCullCompute == null)
-                    {
-                        EnsureComputeShader(ref asset.settings.forwardPlusCullCompute);
-                        if (asset.settings.forwardPlusCullCompute != null)
-                            dirty = true;
-                    }
-                    if (dirty)
-                    {
-                        EditorUtility.SetDirty(asset);
-                        AssetDatabase.SaveAssetIfDirty(asset);
-                    }
-                }
+                if (asset) asset.EnsureDefaults();
             }
+        }
+
+        void EnsureDefaults()
+        {
+            var previous = (settings.defaultMaterial, settings.forwardPlusCullCompute);
+            if (!settings.defaultMaterial) settings.defaultMaterial = LoadDefaultMaterial();
+            EnsureComputeShader(ref settings.forwardPlusCullCompute);
+            if (previous == (settings.defaultMaterial, settings.forwardPlusCullCompute)) return;
+            EditorUtility.SetDirty(this);
+            AssetDatabase.SaveAssetIfDirty(this);
         }
 
         public override string[] renderingLayerMaskNames => renderingLayerNames;
@@ -77,26 +68,7 @@ namespace TaoTie.RenderPipelines
                 {
                     stream.GetCreateAssetObjectEvent(i, out var createEvent);
                     var obj = EditorUtility.InstanceIDToObject(createEvent.instanceId);
-                    if (obj is TaoTieRenderPipelineAsset rpAsset)
-                    {
-                        bool dirty = false;
-                        if (rpAsset.settings.defaultMaterial == null)
-                        {
-                            rpAsset.settings.defaultMaterial = LoadDefaultMaterial();
-                            dirty = true;
-                        }
-                        if (rpAsset.settings.forwardPlusCullCompute == null)
-                        {
-                            EnsureComputeShader(ref rpAsset.settings.forwardPlusCullCompute);
-                            if (rpAsset.settings.forwardPlusCullCompute != null)
-                                dirty = true;
-                        }
-                        if (dirty)
-                        {
-                            EditorUtility.SetDirty(rpAsset);
-                            AssetDatabase.SaveAssetIfDirty(rpAsset);
-                        }
-                    }
+                    if (obj is TaoTieRenderPipelineAsset rpAsset) rpAsset.EnsureDefaults();
                 }
                 else if (stream.GetEventType(i) == ObjectChangeKind.CreateGameObjectHierarchy)
                 {
@@ -189,7 +161,7 @@ namespace TaoTie.RenderPipelines
                 }
             }
         }
-        void OnValidate()
+        protected override void OnValidate()
         {
             if (settings.defaultMaterial == null)
             {
@@ -199,6 +171,7 @@ namespace TaoTie.RenderPipelines
             {
                 EnsureComputeShader(ref settings.forwardPlusCullCompute);
             }
+            base.OnValidate();
             UnityEditor.SceneView.RepaintAll();
             UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
         }

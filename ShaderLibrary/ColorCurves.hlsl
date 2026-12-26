@@ -18,21 +18,7 @@ TEXTURE2D(_CCSource);
 
 float4 _CCTexelSize; // x = 1/256
 
-struct CCVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-CCVaryings CCPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    CCVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Sample a 1D curve baked into a 1-pixel-tall texture
 float SampleCurve(TEXTURE2D(tex), float x)
@@ -49,7 +35,7 @@ float3 SampleCurve3(TEXTURE2D(tex), float3 rgb)
     );
 }
 
-float4 CCFragment(CCVaryings input) : SV_Target
+float4 CCFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
     float4 source = SAMPLE_TEXTURE2D(_CCSource, sampler_linear_clamp, uv);

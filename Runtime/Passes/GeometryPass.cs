@@ -11,6 +11,10 @@ namespace TaoTie.RenderPipelines
 			samplerOpaque = new("Opaque Geometry"),
 			samplerTransparent = new("Transparent Geometry");
 
+		internal const PerObjectData ObjectData = PerObjectData.ReflectionProbes | PerObjectData.Lightmaps |
+			PerObjectData.ShadowMask | PerObjectData.LightProbe | PerObjectData.OcclusionProbe |
+			PerObjectData.LightProbeProxyVolume | PerObjectData.OcclusionProbeProxyVolume;
+
 		static readonly ShaderTagId[] shaderTagIDs =
 		{
 			new("SRPDefaultUnlit"),
@@ -54,14 +58,7 @@ namespace TaoTie.RenderPipelines
 				new RendererListDesc(shaderTagIDs, cullingResults, camera)
 				{
 					sortingCriteria = opaque ? SortingCriteria.CommonOpaque : SortingCriteria.CommonTransparent,
-					rendererConfiguration =
-						PerObjectData.ReflectionProbes |
-						PerObjectData.Lightmaps |
-						PerObjectData.ShadowMask |
-						PerObjectData.LightProbe |
-						PerObjectData.OcclusionProbe |
-						PerObjectData.LightProbeProxyVolume |
-						PerObjectData.OcclusionProbeProxyVolume,
+					rendererConfiguration = ObjectData,
 					renderQueueRange = opaque ? RenderQueueRange.opaque : RenderQueueRange.transparent,
 					renderingLayerMask = (uint) renderingLayerMask
 				}));

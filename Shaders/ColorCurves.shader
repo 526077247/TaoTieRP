@@ -10,7 +10,7 @@ Shader "Hidden/TaoTie RP/Color Curves" {
             HLSLPROGRAM
             #include "../ShaderLibrary/Common.hlsl"
             #include "../ShaderLibrary/ColorCurves.hlsl"
-            #pragma vertex CCPassVertex
+            #pragma vertex PostFXVertex
             #pragma fragment CCFragment
             ENDHLSL
         }

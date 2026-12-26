@@ -24,21 +24,7 @@ float _VFogMaxDistance;
 float _VFogBaseHeight;
 float _VFogHeightFalloff;
 
-struct VFogVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-VFogVaryings VFogPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    VFogVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 float sqr(float v) { return v * v; }
 
@@ -155,7 +141,7 @@ half4 CalculateVolumetricFog(float3 cameraPos, float3 viewDir, float linearDepth
     return RayMarch(rayStart, viewDir, rayLength, uv);
 }
 
-half4 VolumetricFogFragment(VFogVaryings input) : SV_Target
+half4 VolumetricFogFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

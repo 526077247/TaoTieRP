@@ -73,10 +73,6 @@ float4 DeferredLightingFragment (DeferredVaryings input) : SV_TARGET {
     #endif
     surface.alpha = 1.0;
 
-    #if defined(_SSAO_ENABLED)
-        surface.occlusion *= SAMPLE_TEXTURE2D(_ScreenSpaceOcclusionTexture,
-            sampler_ScreenSpaceOcclusionTexture, texUV).r;
-    #endif
     surface.fresnelStrength = 1.0;
     surface.dither = InterleavedGradientNoise(input.positionCS.xy, 0);
     #ifndef SHADER_API_GLES
@@ -92,21 +88,18 @@ float4 DeferredLightingFragment (DeferredVaryings input) : SV_TARGET {
     fragment.depth = surface.depth;
     fragment.bufferDepth = 0.0;
 
-    // GI diffuse is already baked into the emission G-Buffer by DeferredGBufferPass.
-    // Only reflection probe specular is computed here.
+    // The G-buffer already contains indirect lighting in linear space.
     GI gi;
     gi.diffuse = 0.0;
-    gi.specular = SampleEnvironment(surface, brdf);
+    gi.specular = 0.0;
     gi.shadowMask.always = false;
     gi.shadowMask.distance = false;
     gi.shadowMask.shadows = 1.0;
 
     float3 color = GetLighting(fragment, surface, brdf, gi);
+    color += emission.rgb;
     #if UNITY_COLORSPACE_GAMMA
-        color += SRGBToLinear(emission.rgb) * surface.occlusion;
         color = LinearToSRGB(color);
-    #else
-        color += emission.rgb * surface.occlusion;
     #endif
 
     // DEBUG: 0=off, 1=worldPos, 2=viewDir, 3=normal, 4=albedo, 5=GI diffuse, 6=direct light only, 7=GetLighting only, 8=dir shadow only

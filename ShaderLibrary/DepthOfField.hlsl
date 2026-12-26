@@ -9,21 +9,7 @@ TEXTURE2D(_DOFCoCTexture);
 float4 _DOFParams;     // x = focusDistance, y = focusRange, z = nearBlur, w = farBlur
 float4 _DOFTexelSize;  // xy = 1/width, 1/height, z = width, w = height
 
-struct DOFVaryings
-{
-    float4 positionCS : SV_POSITION;
-    float2 screenUV : TEXCOORD0;
-};
-
-DOFVaryings DOFPassVertex(float3 positionOS : POSITION, float2 uv : TEXCOORD0)
-{
-    DOFVaryings output;
-    output.positionCS = float4(positionOS.xy, 0.0, 1.0);
-    output.screenUV = uv;
-    if (_ProjectionParams.x < 0.0)
-        output.screenUV.y = 1.0 - output.screenUV.y;
-    return output;
-}
+#include "PostFXVertex.hlsl"
 
 // Circle of Confusion calculation
 // Returns CoC in [-1, 1] range:
@@ -51,7 +37,7 @@ float GetCircleOfConfusion(float2 uv)
 }
 
 // Pass 0: Calculate CoC into alpha channel
-float4 CoCPassFragment(DOFVaryings input) : SV_Target
+float4 CoCPassFragment(PostFXVaryings input) : SV_Target
 {
     float3 color = SAMPLE_TEXTURE2D(_DOFSource, sampler_linear_clamp, input.screenUV).rgb;
     float coc = GetCircleOfConfusion(input.screenUV);
@@ -59,7 +45,7 @@ float4 CoCPassFragment(DOFVaryings input) : SV_Target
 }
 
 // Pass 1: Small Gaussian blur (prefilter for downsampled or full-res)
-float4 DOFBlurPassFragment(DOFVaryings input) : SV_Target
+float4 DOFBlurPassFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
     float2 texel = _DOFTexelSize.xy;
@@ -107,7 +93,7 @@ float4 DOFBlurPassFragment(DOFVaryings input) : SV_Target
 }
 
 // Pass 2: Composite blurred background with sharp foreground
-float4 DOFCompositePassFragment(DOFVaryings input) : SV_Target
+float4 DOFCompositePassFragment(PostFXVaryings input) : SV_Target
 {
     float2 uv = input.screenUV;
 

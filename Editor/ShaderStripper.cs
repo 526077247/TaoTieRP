@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -11,435 +12,145 @@ namespace TaoTie.RenderPipelines.Editor
 {
     public class ShaderStripper : IPreprocessShaders, IPreprocessBuildWithReport
     {
-        HashSet<string> debuggerShaders = new HashSet<string>()
-        {
-            "Hidden/TaoTie RP/ForwardPlus Debugger",
-            "Hidden/TaoTie RP/Depth Debugger",
-            "Hidden/TaoTie RP/Overdraw",
-            "Hidden/TaoTie RP/Overdraw Resolve",
-        };
-
-        static readonly HashSet<string> smaaPassNames = new HashSet<string>()
-        {
-            "SMAA Edge Detection",
-            "SMAA Blend Weight",
-            "SMAA Neighborhood Blending"
-        };
-
-        static readonly HashSet<string> fxaaPassNames = new HashSet<string>()
-        {
-            "FXAA"
-        };
-
-        static readonly HashSet<string> bloomPassNames = new HashSet<string>()
-        {
-            "Bloom Horizontal",
-            "Bloom Vertical",
-            "Bloom Add",
-            "Bloom Prefilter",
-            "Bloom PrefilterFireflies",
-            "Bloom Scatter",
-            "Bloom ScatterFinal"
-        };
-
-        static readonly HashSet<string> colorGradingPassNames = new HashSet<string>()
-        {
-            "ColorGrading None",
-            "ColorGrading ACES",
-            "ColorGrading Neutral",
-            "ColorGrading Reinhard"
-        };
-
-        static readonly Dictionary<string, Type> dedicatedPostFXShaders = new()
-        {
-            { "Hidden/TaoTie RP/Depth Of Field", typeof(DepthOfFieldEffect) },
-            { "Hidden/TaoTie RP/Chromatic Aberration", typeof(ChromaticAberrationEffect) },
-            { "Hidden/TaoTie RP/Color Curves", typeof(ColorCurvesEffect) },
-            { "Hidden/TaoTie RP/Film Grain", typeof(FilmGrainEffect) },
-            { "Hidden/TaoTie RP/Lens Distortion", typeof(LensDistortionEffect) },
-            { "Hidden/TaoTie RP/Motion Blur", typeof(MotionBlurEffect) },
-            { "Hidden/TaoTie RP/Panini Projection", typeof(PaniniProjectionEffect) },
-            { "Hidden/TaoTie RP/Pixelate", typeof(PixelateEffect) },
-            { "Hidden/TaoTie RP/Posterize", typeof(PosterizeEffect) },
-            { "Hidden/TaoTie RP/Sharpen", typeof(SharpenEffect) },
-            { "Hidden/TaoTie RP/Vignette", typeof(VignetteEffect) },
-            { "Hidden/TaoTie RP/Volumetric Fog", typeof(VolumetricFogEffect) },
-            { "Hidden/TaoTie RP/Outline", typeof(OutlineEffect) },
-        };
-
-        const string SMAA_DISABLED_DEFINE = "SMAA_DISABLED";
-        const string FXAA_DISABLED_DEFINE = "FXAA_DISABLED";
-        const string BLOOM_DISABLED_DEFINE = "BLOOM_DISABLED";
-        const string SSAO_DISABLED_DEFINE = "SSAO_DISABLED";
-
-        TaoTieRenderPipelineSettings settings;
-
-        // Cached build-time platform info
-        BuildTarget buildTarget;
-        bool isWebGL1;
-
-        TaoTieRenderPipelineSettings GetSettings()
-        {
-            if (settings != null) return settings;
-            var rpAsset = GraphicsSettings.currentRenderPipeline as TaoTieRenderPipelineAsset;
-            if (rpAsset != null)
-                settings = rpAsset.settings;
-            return settings;
-        }
-
-        bool IsWebGL1()
-        {
-            // WebGL1 = WebGL build target without OpenGLES3 in GraphicsAPIs
-            if (buildTarget != BuildTarget.WebGL) return false;
-            GraphicsDeviceType[] apis = PlayerSettings.GetGraphicsAPIs(buildTarget);
-            for (int i = 0; i < apis.Length; i++)
-            {
-                if (apis[i] == GraphicsDeviceType.OpenGLES3)
-                    return false; // WebGL2
-            }
-            return true; // WebGL1 (GLES2 only)
-        }
-
-        bool IsForward()
-        {
-            if (buildTarget == BuildTarget.WebGL && isWebGL1) return true;
-            var s = GetSettings();
-            return s != null && s.renderingMode == TaoTieRenderPipelineSettings.RenderingMode.Forward;
-        }
-
-        bool IsDeferred()
-        {
-#if UNITY_WEBGL && !UNITY_EDITOR
-            return false;
-#else
-            var s = GetSettings();
-            return s != null && s.renderingMode == TaoTieRenderPipelineSettings.RenderingMode.Deferred;
-#endif
-        }
-
-        bool ShouldStripSMAA()
-        {
-            // SMAA uses SM3.0+ features not available on GLES2/WebGL1
-            if (isWebGL1) return true;
-            var s = GetSettings();
-            if (s == null) return false;
-            if (!s.cameraBuffer.stripSMAAWhenUnused) return false;
-            return s.cameraBuffer.postProcessAA != CameraBufferSettings.PostProcessAA.SMAA;
-        }
-
-        bool ShouldStripFXAA()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.cameraBuffer.postProcessAA != CameraBufferSettings.PostProcessAA.FXAA;
-        }
-
-        bool ShouldStripTAA()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.cameraBuffer.highQualityAA != CameraBufferSettings.HighQualityAAMode.TAA;
-        }
-
-        bool ShouldStripSSAO()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.shadows?.ssao?.enabled != true;
-        }
-
-        bool ShouldStripScreenSpaceShadows()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.shadows?.screenSpaceShadows != true;
-        }
-
-        bool ShouldStripBloom()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.postFXSettings == null;
-        }
-
-        bool ShouldStripShadows()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.shadows.directional.maxLightCount == 0;
-        }
-
-        bool ShouldStripLensFlare()
-        {
-            // Strip if no LensFlareDataSRP assets exist in the project
-            var guids = AssetDatabase.FindAssets("t:LensFlareDataSRP");
-            return guids.Length == 0;
-        }
-
-        bool ShouldStripForwardPlus()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            if (s.shadows.forwardPlus == ShadowSettings.ForwardPlusMode.Off) return true;
-            // Forward+ runtime guards against GLES2, but the shader variant
-            // is still needed for GLES3/WebGL2. Strip only on WebGL1.
-            if (isWebGL1) return true;
-            return false;
-        }
-
-        bool ShouldStripPostFX()
-        {
-            var s = GetSettings();
-            if (s == null) return false;
-            return s.postFXSettings == null;
-        }
-
-        HashSet<Type> effectTypesInUse;
-        bool effectTypesCached;
-
-        HashSet<Type> GetEffectTypesInUse()
-        {
-            if (effectTypesCached) return effectTypesInUse;
-            effectTypesCached = true;
-            effectTypesInUse = new HashSet<Type>();
-
-            // Check pipeline-level PostFXSettings
-            var s = GetSettings();
-            if (s?.postFXSettings != null)
-                CollectEffectTypes(s.postFXSettings, effectTypesInUse);
-
-            // Check all PostFXSettings assets in the project (camera-level overrides)
-            var guids = AssetDatabase.FindAssets("t:PostFXSettings");
-            foreach (var guid in guids)
-            {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                var postFX = AssetDatabase.LoadAssetAtPath<PostFXSettings>(path);
-                if (postFX != null)
-                    CollectEffectTypes(postFX, effectTypesInUse);
-            }
-            return effectTypesInUse;
-        }
-
-        static void CollectEffectTypes(PostFXSettings settings, HashSet<Type> set)
-        {
-            foreach (var effect in settings.Effects)
-            {
-                if (effect != null)
-                    set.Add(effect.GetType());
-            }
-        }
-
-        bool IsEffectInUse(Type effectType)
-        {
-            return GetEffectTypesInUse().Contains(effectType);
-        }
-
         public int callbackOrder => 0;
+        static readonly HashSet<string> debuggerShaders = new()
+        {
+            "Hidden/TaoTie RP/ForwardPlus Debugger", "Hidden/TaoTie RP/Depth Debugger",
+            "Hidden/TaoTie RP/Overdraw", "Hidden/TaoTie RP/Overdraw Resolve"
+        };
+
+        // An IPreprocessShaders callback may be created separately from the player build callback.
+        // Shared shader variants must cover every referenced quality pipeline.
+        sealed class Features
+        {
+            internal readonly bool webGL1, deferred, forwardPlus, taa, fxaa, smaa;
+            internal readonly bool ssao, screenShadows, shadows, lensFlare, postFX;
+            internal readonly TaoTieRenderPipelineAsset[] pipelines;
+            internal readonly HashSet<string> unusedShaders = new();
+            internal readonly HashSet<string> unusedPasses = new();
+
+            internal Features(BuildTarget target)
+            {
+                webGL1 = target == BuildTarget.WebGL &&
+                    !PlayerSettings.GetGraphicsAPIs(target).Contains(GraphicsDeviceType.OpenGLES3);
+                pipelines = Enumerable.Range(0, QualitySettings.names.Length)
+                    .Select(QualitySettings.GetRenderPipelineAssetAt)
+                    .Append(GraphicsSettings.defaultRenderPipeline)
+                    .OfType<TaoTieRenderPipelineAsset>().Distinct().ToArray();
+
+                var effects = new HashSet<Type>();
+                void Collect(PostFXSettings asset)
+                {
+                    if (asset == null) return;
+                    foreach (var effect in asset.Effects)
+                        if (effect != null) effects.Add(effect.GetType());
+                }
+
+                foreach (var asset in pipelines)
+                {
+                    var s = asset.settings;
+                    var c = s.cameraBuffer;
+                    deferred |= target != BuildTarget.WebGL &&
+                        s.renderingMode == TaoTieRenderPipelineSettings.RenderingMode.Deferred;
+                    forwardPlus |= !webGL1 && s.shadows.forwardPlus != ShadowSettings.ForwardPlusMode.Off;
+                    taa |= c.highQualityAA == CameraBufferSettings.HighQualityAAMode.TAA;
+                    fxaa |= c.postProcessAA == CameraBufferSettings.PostProcessAA.FXAA ||
+                        (webGL1 && c.postProcessAA == CameraBufferSettings.PostProcessAA.SMAA);
+                    smaa |= IncludeSMAA(c);
+                    ssao |= s.shadows.ssao?.enabled == true;
+                    screenShadows |= s.shadows.screenSpaceShadows;
+                    shadows |= s.shadows.directional.maxLightCount > 0;
+                    postFX |= s.postFXSettings != null;
+                    Collect(s.postFXSettings);
+                }
+
+                // A camera can override an empty pipeline-level PostFX queue.
+                foreach (var guid in AssetDatabase.FindAssets("t:PostFXSettings"))
+                    Collect(AssetDatabase.LoadAssetAtPath<PostFXSettings>(AssetDatabase.GUIDToAssetPath(guid)));
+                postFX |= effects.Count != 0 || smaa;
+                lensFlare = AssetDatabase.FindAssets("t:LensFlareDataSRP").Length > 0;
+
+                // Only built-in effects are owned by this package. Leave third-party shaders alone.
+                foreach (var type in TypeCache.GetTypesDerivedFrom<PostFXEffect>())
+                {
+                    if (type.IsAbstract || type.Assembly != typeof(PostFXEffect).Assembly ||
+                        effects.Contains(type) || type.GetConstructor(Type.EmptyTypes) == null) continue;
+                    var effect = (PostFXEffect)Activator.CreateInstance(type);
+                    if (!string.IsNullOrEmpty(effect.ShaderName)) unusedShaders.Add(effect.ShaderName);
+                    unusedPasses.UnionWith(effect.RequiredPassNames);
+                }
+                if (!smaa)
+                {
+                    unusedPasses.Add(PostFXPassNames.SMAAEdgeDetection);
+                    unusedPasses.Add(PostFXPassNames.SMAABlendWeightCalculation);
+                    unusedPasses.Add(PostFXPassNames.SMAANeighborhoodBlending);
+                }
+                if (!fxaa) unusedPasses.Add(PostFXPassNames.FXAA);
+            }
+
+            internal bool IncludeSMAA(CameraBufferSettings camera) => !webGL1 &&
+                (!camera.stripSMAAWhenUnused || camera.postProcessAA == CameraBufferSettings.PostProcessAA.SMAA);
+        }
+
+        Features features;
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            // Reset effect type cache for fresh build
-            effectTypesCached = false;
-            effectTypesInUse = null;
+            features = new Features(report.summary.platform);
+            foreach (var asset in features.pipelines)
+                asset.SetSMAABuildDependency(features.IncludeSMAA(asset.settings.cameraBuffer));
 
-            // Cache build target and detect WebGL1 (GLES2 only, no OpenGLES3)
-            buildTarget = EditorUserBuildSettings.activeBuildTarget;
-            isWebGL1 = IsWebGL1();
-
-            bool stripSMAA = ShouldStripSMAA();
-            bool stripFXAA = ShouldStripFXAA();
-            bool stripTAA = ShouldStripTAA();
-            bool stripSSAO = ShouldStripSSAO();
-
-            var targetGroup = BuildPipeline.GetBuildTargetGroup(
-                EditorUserBuildSettings.activeBuildTarget);
-            var defines = PlayerSettings.GetScriptingDefineSymbolsForGroup(
-                targetGroup);
-
-            defines = UpdateDefine(defines, SMAA_DISABLED_DEFINE, stripSMAA);
-            defines = UpdateDefine(defines, FXAA_DISABLED_DEFINE, stripFXAA);
-            defines = UpdateDefine(defines, SSAO_DISABLED_DEFINE, stripSSAO);
-
-            PlayerSettings.SetScriptingDefineSymbolsForGroup(targetGroup, defines);
+            if (features.pipelines.Length == 0) return;
+            // Retain the legacy scripting symbols for consumers. Actual stripping does not
+            // depend on when Unity recompiles the player assemblies.
+            var group = report.summary.platformGroup;
+            var original = PlayerSettings.GetScriptingDefineSymbolsForGroup(group);
+            var defines = original.Split(';').Where(x => x.Length > 0).ToList();
+            void Set(string symbol, bool strip)
+            {
+                if (!strip) defines.RemoveAll(s => s == symbol);
+                else if (!defines.Contains(symbol)) defines.Add(symbol);
+            }
+            Set("SMAA_DISABLED", !features.smaa);
+            Set("FXAA_DISABLED", !features.fxaa);
+            Set("SSAO_DISABLED", !features.ssao);
+            string updated = string.Join(";", defines);
+            if (updated != original) PlayerSettings.SetScriptingDefineSymbolsForGroup(group, updated);
         }
 
-        static string UpdateDefine(string defines, string define, bool shouldStrip)
-        {
-            bool hasDefine = defines.Contains(define);
-            if (shouldStrip && !hasDefine)
-            {
-                if (string.IsNullOrEmpty(defines))
-                    defines = define;
-                else
-                    defines += ";" + define;
-            }
-            else if (!shouldStrip && hasDefine)
-            {
-                defines = defines
-                    .Replace(";" + define, "")
-                    .Replace(define + ";", "")
-                    .Replace(define, "");
-            }
-            return defines;
-        }
-
-        public void OnProcessShader(
-            Shader shader, ShaderSnippetData snippet,
-            IList<ShaderCompilerData> data)
+        public void OnProcessShader(Shader shader, ShaderSnippetData snippet, IList<ShaderCompilerData> data)
         {
             if (data.Count == 0) return;
-
-            // --- Always strip debugger shaders and Meta passes ---
-            if (debuggerShaders.Contains(shader.name))
+            var f = features ??= new Features(EditorUserBuildSettings.activeBuildTarget);
+            if (f.pipelines.Length == 0) return;
+            string name = shader.name;
+            bool strip = name switch
+            {
+                "Hidden/TaoTie RP/TAA" => !f.taa,
+                "Hidden/TaoTie RP/SSAO" => !f.ssao,
+                "Hidden/TaoTie RP/Deferred Lighting" => !f.deferred,
+                "Hidden/TaoTie RP/Lens Flare" => !f.lensFlare,
+                "Hidden/TaoTie RP/Post FX Stack" => !f.postFX || f.unusedPasses.Contains(snippet.passName),
+                "TaoTie RP/Lit" or "TaoTie RP/Unlit" => !f.deferred && snippet.passName == "DeferredGBuffer",
+                _ => debuggerShaders.Contains(name) || f.unusedShaders.Contains(name)
+            };
+            if (strip || snippet.passType == PassType.Meta ||
+                (snippet.passType == PassType.ShadowCaster && !f.shadows))
             {
                 data.Clear();
                 return;
             }
-
-            if (snippet.passType == PassType.Meta)
-            {
-                data.Clear();
-                return;
-            }
-
-            // --- Strip ShadowCaster pass when shadows are disabled ---
-            if (snippet.passType == PassType.ShadowCaster && ShouldStripShadows())
-            {
-                data.Clear();
-                return;
-            }
-
-            // --- Strip ShadowMask keyword when no shadowmask ---
-            if (ShouldStripShadows())
-            {
-                StripKeyword(data, "_SHADOW_MASK");
-            }
-
-            // --- Strip dedicated PostFX shaders if their effect is not in any PostFXSettings queue ---
-            if (dedicatedPostFXShaders.TryGetValue(shader.name, out var effectType))
-            {
-                if (!IsEffectInUse(effectType))
-                {
-                    data.Clear();
-                    return;
-                }
-                return;
-            }
-
-            // --- Strip entire hidden shaders based on feature state ---
-            switch (shader.name)
-            {
-                case "Hidden/TaoTie RP/TAA":
-                    if (ShouldStripTAA()) data.Clear();
-                    return;
-
-                case "Hidden/TaoTie RP/SSAO":
-                    if (ShouldStripSSAO()) data.Clear();
-                    return;
-
-                case "Hidden/TaoTie RP/Deferred Lighting":
-                    if (!IsDeferred()) data.Clear();
-                    return;
-
-                case "Hidden/TaoTie RP/Lens Flare":
-                    if (ShouldStripLensFlare()) data.Clear();
-                    return;
-
-                case "Hidden/TaoTie RP/Post FX Stack":
-                    StripPostFXShader(shader, snippet, data);
-                    return;
-            }
-
-            // --- Strip shader keywords for features that are disabled ---
-            // Lit.shader and DeferredLighting.shader have _TAOTIE_FORWARD_PLUS keyword
-            if (ShouldStripForwardPlus())
-            {
-                StripKeyword(data, "_TAOTIE_FORWARD_PLUS");
-            }
-
-            // _SSAO_ENABLED keyword on Lit and DeferredLighting
-            if (ShouldStripSSAO())
-            {
-                StripKeyword(data, "_SSAO_ENABLED");
-            }
-
-            if (ShouldStripScreenSpaceShadows())
-            {
-                StripKeyword(data, "_SCREEN_SPACE_SHADOWS");
-            }
-
-            // --- Strip DeferredGBuffer pass from Lit.shader when in Forward mode ---
-            if (shader.name == "TaoTie RP/Lit" && IsForward())
-            {
-                if (snippet.passName == "DeferredGBuffer")
-                {
-                    data.Clear();
-                    return;
-                }
-            }
-
-            // --- Strip DeferredGBuffer pass from Unlit.shader when in Forward mode ---
-            if (shader.name == "TaoTie RP/Unlit" && IsForward())
-            {
-                if (snippet.passName == "DeferredGBuffer")
-                {
-                    data.Clear();
-                    return;
-                }
-            }
+            if (!f.shadows) StripKeyword(data, "_SHADOW_MASK");
+            if (!f.forwardPlus) StripKeyword(data, "_TAOTIE_FORWARD_PLUS");
+            if (!f.ssao) StripKeyword(data, "_SSAO_ENABLED");
+            if (!f.screenShadows) StripKeyword(data, "_SCREEN_SPACE_SHADOWS");
         }
 
-        void StripPostFXShader(
-            Shader shader, ShaderSnippetData snippet,
-            IList<ShaderCompilerData> data)
+        static void StripKeyword(IList<ShaderCompilerData> data, string name)
         {
-            // Strip entire Post FX Stack if no PostFXSettings
-            if (ShouldStripPostFX())
-            {
-                data.Clear();
-                return;
-            }
-
-            // Strip SMAA passes
-            if (smaaPassNames.Contains(snippet.passName) && ShouldStripSMAA())
-            {
-                data.Clear();
-                return;
-            }
-
-            // Strip FXAA pass
-            if (fxaaPassNames.Contains(snippet.passName) && ShouldStripFXAA())
-            {
-                data.Clear();
-                return;
-            }
-
-            // Strip Bloom passes if BloomEffect not in any PostFXSettings queue
-            if (bloomPassNames.Contains(snippet.passName) && !IsEffectInUse(typeof(BloomEffect)))
-            {
-                data.Clear();
-                return;
-            }
-
-            // Strip ColorGrading passes if ColorGradingEffect not in any PostFXSettings queue
-            if (colorGradingPassNames.Contains(snippet.passName) && !IsEffectInUse(typeof(ColorGradingEffect)))
-            {
-                data.Clear();
-                return;
-            }
-        }
-
-        static void StripKeyword(IList<ShaderCompilerData> data, string keywordName)
-        {
-            if (data.Count == 0) return;
-            var kw = new ShaderKeyword(keywordName);
+            var keyword = new ShaderKeyword(name);
             for (int i = data.Count - 1; i >= 0; i--)
-            {
-                if (data[i].shaderKeywordSet.IsEnabled(kw))
-                {
-                    data.RemoveAt(i);
-                }
-            }
+                if (data[i].shaderKeywordSet.IsEnabled(keyword)) data.RemoveAt(i);
         }
     }
 }
